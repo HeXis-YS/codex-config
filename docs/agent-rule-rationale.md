@@ -456,3 +456,31 @@ E3 执行循环、启动与接续核对、第二次执行前固化流程、必�
 
 - **已验证项**：`./scripts/verify-opencode-install.sh` 核对 `templates/opencode.json` 与 `plugins/compaction-prompt/` 的隔离安装及陈旧文件清理；`bun test scripts/verify-compaction-prompt.test.ts` 验证四类协议载荷与 `NUDGE` 纯函数单测、缺少兼容标题 fail-close，以及隔离 `opencode serve` 下的配置值、首次压缩替换、`NUDGE` 重试保护、二次 `<conversation-checkpoint>` 更新压缩替换与主对话/标题请求隔离；`bun test scripts/verify-adopt-catalog.test.ts` 确认新插件不干扰既有插件加载与多协议路由。
 - **未验证项**：上述检查均基于隔离 HOME 与本地 stub，**未**使用真实模型对压缩摘要质量执行 A/B 实测，也未量化真实多轮会话及二次压缩后的信息保留率与 token 成本。NVIDIA 论文在 `mini-swe-agent` / `mini-agent` 基准上的结果仅作为结构设计与边界判断的参考依据，不直接代表 OpenCode 实际会话的实测收益。
+
+## zvec-grep MCP 条件集成（2026-11-30）
+
+对应制品：[`install.sh`](../install.sh)、[`README.md`](../README.md) 与 [`scripts/verify-opencode-install.sh`](../scripts/verify-opencode-install.sh)。
+
+### 事实与来源
+
+核对日期：2026-11-30。参考上游 [zvec-ai/zvec-grep](https://github.com/zvec-ai/zvec-grep)（`0.3.1` 源码与 npm 平台包 `@zvec/zvec-grep-linux-x64-gnu@0.3.1`）、官方文档（[Manage an Index](https://zvec.org/en/docs/zvec-grep/indexing/)、[Local Server](https://zvec.org/en/docs/zvec-grep/server/)）与 OpenCode V2 官方文档（[MCP servers](https://opencode.ai/docs/mcp-servers/)、[Tools](https://opencode.ai/docs/tools/)，实测 `opencode v2.4.3`）：
+
+1. **分发形态与 AVX2 硬约束**：`zvec-grep` 自 `0.3.0` 起改为 Rust 原生二进制（Linux 要求 glibc ≥ 2.28），运行时不依赖 Node.js。上游仓库虽已合入无 Node 的 `rust/standalone/install.sh`，但 `v0.3.1` GitHub Releases 尚未上传 standalone 归档，现阶段仅 npm registry 发布了可直接解压运行的平台包 `@zvec/zvec-grep-linux-x64-gnu`（`0.3.1` 解压约 142 MB，含 `package.json`、`checksums.json` `schemaVersion=3` 及 24 个 `bin/`/`lib/` 文件）。在当前无 `avx2` 标志的 `x86_64` 虚拟化容器（`/proc/cpuinfo` 仅暴露至 `sse4_2`、`avx`、`f16c`）上，通过全部 SHA-1/SHA-512/SHA-256 校验后直接执行真实 `bin/zg --version` 以退出码 `132`（`SIGILL`）崩溃，证实无 AVX2 的 `x86_64` 主机不可运行该二进制。
+2. **上游安装器与 OpenCode V2 契约冲突**：上游 `rust/crates/zg-cli/src/install.rs` 的 `install_opencode()` 写入 OpenCode V1 废弃格式（顶层 `mcp.zvec_grep`、`enabled: true`、单整数 `timeout`），并向 `~/.config/opencode/AGENTS.md` 追加托管块；而 OpenCode V2 要求将本地服务置于 `mcp.servers.<name>`，且会自动将 MCP 握手返回的 `ServerInfo.instructions` 注入 `<mcp_instructions>` 并原生支持 MCP 表单 elicitation。
+3. **工具集与索引刷新机制**：官网 `server` 文档仍写默认 `agent` 工具集仅暴露 `zvec_grep_search`，但核对 `rust/crates/zg-transport-mcp/src/lib.rs`（`0.3.1`），默认 `agent` 实际暴露 3 个工具（`zvec_grep_search`、`zvec_grep_callers`、`zvec_grep_callees`）。`zg --server --stdio`（`zg-daemon/src/stdio.rs`）启动或复用单个本机常驻 daemon，通过原生文件监听与搜索触发的后台刷新（`RefreshPolicy::Background`）自动维护已建索引工作区的增量更新；首次建索引与模型/调用图/不兼容 schema 变更刻意拒绝静默重建，且官方文档声明不提供原地索引迁移。daemon 停止或切换后，既有 stdio bridge 会在约 2 秒内检测到变化并断开退出。
+4. **OpenCode `v2.4.3` 配置与建连实测**：在隔离 `opencode serve` 环境下验证由 `install.sh` 生成的 `mcp.servers.zvec_grep`（`type: "local"`、`command: ["<HOME>/.local/bin/zg", "--server", "--stdio"]`、`codemode: true`）通过配置加载；创建会话后服务端实际拉起 stdio 进程、发送 `server/discover`（`2026-07-28`）并回退至 `initialize` / `tools/list`，状态达到 `connected`。
+
+### 决策、取舍与重评条件
+
+- **条件安装与配置注入（不调用 `zg --install`，不改动 `AGENTS.global.md` 与 `templates/opencode.json`）**：`templates/opencode.json` 保持无硬件前提的基线；`install.sh` 仅在容器分支检测到 Linux `x86_64` 且 `/proc/cpuinfo` 含独立 `avx2` 标志时安装 `zg`，随后通过 `jq` 向目标 `opencode.json` 合并 `mcp.servers.zvec_grep`（`command[0]` 写解析后的绝对路径 `$HOME/.local/bin/zg`，不依赖后台服务继承 `PATH`）。无 AVX2 或非 `x86_64` 容器跳过安装且不写入该 MCP 项，既避免启动报错，也不向无 AVX2 容器或宿主机分支引入 `jq`/`curl`/`tar` 依赖。不向 `AGENTS.global.md` 重复拷贝上游检索路由规则，直接复用 OpenCode V2 自动注入的 `<mcp_instructions>`。
+  - **重评条件**：未来若需要支持 Linux ARM64 容器，可放宽为“仅对 `x86_64` 检查 `avx2`，`arm64` 走 `@zvec/zvec-grep-linux-arm64-gnu`”；若 OpenCode 上游改变 `<mcp_instructions>` 注入行为导致模型忽略语义检索，再评估是否补充简短指引。
+- **启用 `codemode: true` 与默认 `agent` 工具集**：按用户要求启用 Code Mode，将 3 个语义/调用图工具收纳在 `execute` 命名空间下，避免在不需要语义检索的对话中每轮占用原生工具 schema token，同时支持在单次 `execute` 脚本中组合并行查询与裁剪输出；精确文本匹配继续由 OpenCode 原生 `grep` 承担，不启用 `--mcp-toolset full`（8 工具）。保持 OpenCode 默认的 `pool: false`、`protocol: "auto"` 与默认超时：多个 `zg --server --stdio` 桥接进程本身已共享单一本机 daemon，无需引入共享连接带来的无 `roots` 限制。
+  - **重评条件**：若实际使用中发现 Code Mode 包装层明显降低模型调用 `zvec_grep` 的意愿或成功率，再评估改为 `codemode: false`。
+- **零 Node.js 直下 npm 平台包、不锁版本并随 `install.sh` 自动更新**：按用户要求不锁定版本，每次在 AVX2 容器执行 `./install.sh` 查询 `@zvec/zvec-grep-linux-x64-gnu/latest`。版本一致时跳过下载与 daemon 停止；有新版时暂存于 `~/.zvec-grep/dist/.staging.*`（避免大包占用可能为 tmpfs 的 `/tmp` 且保证同文件系统原子 `mv`），先后校验归档 SHA-1/SHA-512、tar 路径与文件类型、`package.json` 身份、`checksums.json` 全量文件大小与 SHA-256 及暂存 `bin/zg --version`，再停旧 daemon（`zg --server off`）、原子切换 `current` 与 `~/.local/bin/zg` 并清理旧版本目录（避免约 142 MB/版堆积）。已有可用版本时遇到 registry 不可达、非法响应或下载失败，打印告警并保留已装版本继续完成配置；全新安装失败、校验和/归档异常以及目标 `~/.local/bin/zg` 为非托管文件或非托管软链时一律 fail-close。明确代价是每次同步配置都会联网检查一次 `latest`，运行中升级后需在 OpenCode 中 `/mcps` 或 `/reload` 重连，且上游 `0.x` 若变更索引 schema 需对已有工作区手动执行 `zg --index --rebuild`。
+  - **重评条件**：上游在 GitHub Releases 正式发布完整 standalone 归档后，可将 npm 解析与解包逻辑切换为调用上游 `install.sh --skip-agent-upgrade`；若后续因 `0.x` schema 频繁变动导致自动升级干扰日常开发，再重评改为显式锁版本或拆分独立升级入口。
+- **全局 gitignore 与备份边界**：所有容器分支统一向 `~/.gitignore_global` 与 `~/.gitignore_template` 追加 `.zvec-grep`（即便是无 AVX2 容器也可能挂载已在其他机器建立索引的工作区）；`backup.sh` 保持不打包 `~/.zvec-grep`（程序与本地 embedding 模型可重下且体积较大）。
+
+### 复核与验证边界
+
+- **已验证项**：`bash -n install.sh`、`bash -n scripts/verify-opencode-install.sh`、`git diff --check`；`./scripts/verify-opencode-install.sh`（覆盖宿主机零新增依赖、无 AVX2 跳过与 `.zvec-grep` 幂等追加、AVX2 模拟 `/proc/cpuinfo` + 本地 mock npm registry 下的首次安装、同版幂等零重下、跨版停旧 daemon/原子切换/清旧版、已装场景 503/非法 JSON/下载失败告警保留、全新离线 fail-close、篡改 shasum fail-close 且保留旧版、非托管 `~/.local/bin/zg` 保护及切回无 AVX2 清除 MCP 配置而不删 `~/.zvec-grep`）；对真实 npm 发布的 `@zvec/zvec-grep-linux-x64-gnu@0.3.1` 验证 SHA-1/SHA-512、tar 安全检查与 `checksums.json` 全部 24 文件校验通过（且在当前无 AVX2 容器证实运行 `bin/zg --version` 触发 `SIGILL`）；使用隔离 `opencode v2.4.3` 服务端与本地 stdio stub 验证生成的 `opencode.json` 加载并通过 MCP 建连。
+- **未验证项**：因当前容器 CPU 不支持 `AVX2`，**未**在真实 AVX2 硬件上执行真实 `zg` 二进制的端到端建索引、MCP `2026-07-28` 协议握手、elicitation 表单交互、常驻 daemon 文件监听自动刷新及运行中升级重连；也**未**修改当前容器的在线 `~/.config/opencode/` 或 `~/.gitignore_*`。

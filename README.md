@@ -4,14 +4,15 @@
 
 ## 安装
 
-宿主机需要 Bash 和常用文件工具；容器内还需要 Git 和 `findmnt`（util-linux）。容器中没有 OpenCode 2 CLI 时，安装脚本会用 `curl` 下载安装，需要网络访问。容器安装前检查[配置模板](templates/opencode.json)中的服务地址与凭据。
+宿主机需要 Bash 和常用文件工具；容器内还需要 Git 和 `findmnt`（util-linux）。容器中没有 OpenCode 2 CLI 时，安装脚本会用 `curl` 下载安装，需要网络访问。Linux `x86_64` 且具备 `AVX2` 指令集的容器还会额外使用 `curl`、`jq`、`tar`、`sha1sum`、`sha256sum`、`getconf` 从 npm registry（可用 `ZVEC_GREP_NPM_REGISTRY` 覆盖）安装并更新 [`zvec-grep`](https://github.com/zvec-ai/zvec-grep)（`zg`）。容器安装前检查[配置模板](templates/opencode.json)中的服务地址与凭据。
 
 在宿主机或容器内均运行同一个[安装脚本](install.sh)，脚本自动识别环境：
 
 - 宿主机：只安装技能到 `~/.local/state/sandboxes/sandboxes/agent-skills`，供新容器只读挂载。
 - 容器：独立管理配置、规则、插件和模型专用约束；技能目录只读时保持不变，没有只读挂载的旧容器仍安装本地技能。容器无法清理只读共享技能中的旧副本，发现时会提示在宿主机重新运行安装脚本。
+- 容器内 `zvec-grep`：仅在检测到 Linux `x86_64` 且 `/proc/cpuinfo` 含 `avx2` 标志时，拉取最新版 `@zvec/zvec-grep-linux-x64-gnu` 安装至 `~/.zvec-grep/dist/<version>/`（链接到 `~/.local/bin/zg`），并在生成的 `opencode.json` 中注册本地 MCP 服务 `zvec_grep`（默认 `agent` 工具集、`codemode: true`）。重跑 `./install.sh` 会自动检查并升级至 `latest`（升级前停止旧 daemon 并清理旧版本目录；若 OpenCode 正在运行，需执行 `/mcps` 或 `/reload` 重连）；已有可用版本时若无法访问 registry，则输出警告并保留已安装版本继续同步其余配置。无 `AVX2` 或非 `x86_64` 宿主机跳过 `zvec-grep` 安装且不在 `opencode.json` 中写入该 MCP 服务。
 
-安装会覆盖同名文件；容器内会用[配置模板](templates/opencode.json)直接覆盖 `opencode.json`，将全局 Git 身份设为脚本中的个人配置，并向 `~/.gitignore_global` 和 `~/.gitignore_template` 追加 `.opencode` 和 `.codex`。不读取 `core.excludesFile`；已有条目不会重复添加。执行前请核对设置并备份需要保留的内容。
+安装会覆盖同名文件；容器内会用[配置模板](templates/opencode.json)覆盖 `opencode.json`（满足 `AVX2` 条件时合并 `mcp.servers.zvec_grep`），将全局 Git 身份设为脚本中的个人配置，并向 `~/.gitignore_global` 和 `~/.gitignore_template` 追加 `.opencode`、`.codex` 和 `.zvec-grep`。不读取 `core.excludesFile`；已有条目不会重复添加。执行前请核对设置并备份需要保留的内容。
 
 ```bash
 ./install.sh
@@ -51,7 +52,7 @@
 
 维护约定见仓库级 [AGENTS.md](AGENTS.md)，规则、配置与插件的设计依据见[设计说明](docs/agent-rule-rationale.md)。
 
-验证入口：安装行为用 `./scripts/verify-opencode-install.sh`（需要 Linux、bubblewrap 和免密码 `sudo`，使用隔离 HOME 与真实只读挂载），事故取证脚本用 `./scripts/verify-incident-export.sh`。这些检查不验证实际模型或 API 服务的可用性。
+验证入口：安装行为用 `./scripts/verify-opencode-install.sh`（需要 Linux、bubblewrap、免密码 `sudo`、`jq`、`python3`、`curl`、`tar`、`sha1sum`、`sha256sum`，使用隔离 HOME、真实只读挂载、模拟 `/proc/cpuinfo` 与本地 mock npm registry 覆盖无 AVX2 跳过及 AVX2 安装/升级/告警保留/校验失败路径），事故取证脚本用 `./scripts/verify-incident-export.sh`。这些检查不验证实际模型、真实 `zg` 二进制在 AVX2 硬件上的运行或 API 服务的可用性。
 
 模型规则注入用 `bun test scripts/verify-model-instructions.test.ts`（需要 Bun、OpenCode V2 和 npm registry 网络访问）。它使用隔离 HOME、本地接口替身和发布版插件，捕获真实出站请求；输出保存在 `.opencode/runs/models-md.*/`，不调用真实模型。可用 `MODELS_MD_TEST_CACHE=/absolute/path` 复用一次验证的包缓存，避免重复下载依赖。
 
