@@ -66,10 +66,11 @@ mkdir -p "$home/.config/opencode/model-skills/avoid-overengineering" \
 printf 'old copy\n' > "$home/.config/opencode/model-skills/avoid-overengineering/SKILL.md"
 printf 'old reference\n' > "$home/.config/opencode/models-md/references/verification.md"
 printf 'old name\n' > "$home/.config/opencode/models-md/gpt.md"
-mkdir -p "$home/.config/opencode/plugins/commander" "$home/.config/opencode/plugins/orchestrator" "$home/.config/opencode/plugins/deepseek-fallback"
+mkdir -p "$home/.config/opencode/plugins/commander" "$home/.config/opencode/plugins/orchestrator" "$home/.config/opencode/plugins/deepseek-fallback" "$home/.config/opencode/plugins/compaction-prompt"
 printf 'obsolete\n' > "$home/.config/opencode/plugins/commander/obsolete.ts"
 printf 'obsolete\n' > "$home/.config/opencode/plugins/orchestrator/obsolete.ts"
 printf 'obsolete\n' > "$home/.config/opencode/plugins/deepseek-fallback/obsolete.ts"
+printf 'obsolete\n' > "$home/.config/opencode/plugins/compaction-prompt/obsolete.ts"
 printf '{"personal":true}\n' > "$home/.config/opencode/opencode.json"
 custom_ignore="$tmp/custom-ignore"
 HOME="$home" XDG_CONFIG_HOME="$home/.config" git config --global core.excludesFile "$custom_ignore"
@@ -102,6 +103,7 @@ cmp "$root/plugins/cap-context.ts" "$target/plugins/cap-context.ts"
 [ ! -e "$target/plugins/commander" ]
 diff -r "$root/plugins/orchestrator" "$target/plugins/orchestrator"
 diff -r "$root/plugins/deepseek-fallback" "$target/plugins/deepseek-fallback"
+diff -r "$root/plugins/compaction-prompt" "$target/plugins/compaction-prompt"
 cmp "$root/templates/opencode.json" "$target/opencode.json"
 [ "$(stat -c %a "$target/opencode.json")" = 600 ]
 grep -qx keep "$home/.codex/config.toml"
@@ -134,6 +136,7 @@ cmp "$root/AGENTS.global.md" "$tmp/fresh-config/opencode/AGENTS.md"
 cmp "$root/plugins/adopt-catalog.ts" "$tmp/fresh-config/opencode/plugins/adopt-catalog.ts"
 diff -r "$root/plugins/orchestrator" "$tmp/fresh-config/opencode/plugins/orchestrator"
 diff -r "$root/plugins/deepseek-fallback" "$tmp/fresh-config/opencode/plugins/deepseek-fallback"
+diff -r "$root/plugins/compaction-prompt" "$tmp/fresh-config/opencode/plugins/compaction-prompt"
 for ignore_file in "$fresh_home/.gitignore_global" "$fresh_home/.gitignore_template"; do
     grep -Fqx '.opencode' "$ignore_file"
     grep -Fqx '.codex' "$ignore_file"
@@ -188,6 +191,7 @@ for container in first second; do
     cmp "$root/plugins/cap-context.ts" "$container_target/plugins/cap-context.ts"
     diff -r "$root/plugins/orchestrator" "$container_target/plugins/orchestrator"
     diff -r "$root/plugins/deepseek-fallback" "$container_target/plugins/deepseek-fallback"
+    diff -r "$root/plugins/compaction-prompt" "$container_target/plugins/compaction-prompt"
     # Model instructions are installed locally even when shared skills are read-only.
     for model in gpt-6 claude-fable-5-2 claude-opus-5-5; do
         cmp "$root/models-md/$model.md" "$container_target/models-md/$model.md"

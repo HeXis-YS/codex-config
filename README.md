@@ -29,6 +29,7 @@
 - [cap-context 插件](plugins/cap-context.ts)：限制部分模型的上下文与输入上限。
 - [orchestrator 插件](plugins/orchestrator/)：按会话手动开启或关闭指挥者模式；所有模型的新会话默认关闭，在 TUI 中通过 `/orchestrator`（支持 `on`、`off`、`status`）或命令面板「切换指挥者模式」控制。开启后仅向当前主会话注入指挥者提示词、为 `subagent` 增加 `timeoutSec` 软超时参数（仅作用于 `general` 子代理，默认 180 秒，到点向指挥者推送进度快照而不自动中止；`explore` 不设超时），并暴露受父子会话归属校验保护的 `orchestrator_interrupt` 工具用于中止卡死的子会话；不向未开启会话或 `subagent` 子会话暴露这些扩展。
 - [deepseek-fallback 插件](plugins/deepseek-fallback/)：当会话请求 `opencode/deepseek-v4.1-flash-free` 返回免费额度不足或限流（如 `provider.free-limit`、`QuotaExceeded`、`RateLimit`、HTTP `402`/`429`）时，在当前请求的重试阶段原位切换到 `openrouter/deepseek/deepseek-v4.1-flash-1017`，并在 TUI 弹出携带上游错误信息与重置时间提示的 Toast；不影响其他模型、辅助摘要请求或普通 5xx 重试。
+- [compaction-prompt 插件](plugins/compaction-prompt/)：通过 `http.request` 钩子仅在 `kind === "compaction"` 请求中按首次压缩与更新压缩分别替换 OpenCode 内置压缩提示词，保留已核实证据、修改与验证记录及已排除路径，同时兼容 OpenCode 的二级标题校验并跳过模板重试 `NUDGE`；提示词正文拆分为 [`first.md`](plugins/compaction-prompt/first.md)、[`update.md`](plugins/compaction-prompt/update.md) 与 [`shared.md`](plugins/compaction-prompt/shared.md)，每次压缩按需读取，方便直接调整。
 - [models-md 插件](https://github.com/acramsay/opencode-models-md)：每次模型请求前注入匹配的约束正文：`gpt-6` 注入 [`gpt-6.md`](models-md/gpt-6.md)，`claude-fable-5-2` 注入 [`claude-fable-5-2.md`](models-md/claude-fable-5-2.md)，`claude-opus-5-5` 注入 [`claude-opus-5-5.md`](models-md/claude-opus-5-5.md)（均包含 `-*` 连字符后缀变体及跨 provider 路由）。文件名按连字符边界匹配，`gpt-6.1-sol` 这类点号版本不会匹配 `gpt-6.md`。安装器把 `models-md/` 复制到配置目录；修改后重新安装。这些约束不能通过技能工具显式调用。
 - [备份脚本](backup.sh)：备份和恢复 OpenCode 用户数据与状态，用于容器间迁移。
 
@@ -59,3 +60,5 @@
 DeepSeek 免费额度回退插件用 `bun test scripts/verify-deepseek-fallback.test.ts`（需要 Bun 和 OpenCode V2）。它在隔离服务端与本地模型替身下验证主会话与后台 `subagent` 的额度/限流原位切换、其他模型与非额度错误的隔离边界及 TUI Toast 通知；输出保存在 `.opencode/runs/deepseek-fallback.*/`，不调用真实模型或外部包源。
 
 聚合渠道目录继承插件用 `bun test scripts/verify-adopt-catalog.test.ts`（需要 Bun 和 OpenCode V2）。它在隔离服务端与本地多协议替身下验证 `vti` 跨厂商目录继承、`cap-context` 上限联动、配置覆盖优先级及实际请求路由；输出保存在 `.opencode/runs/adopt-catalog.*/`，不调用真实模型或外部包源。
+
+压缩提示词插件用 `bun test scripts/verify-compaction-prompt.test.ts`（需要 Bun 和 OpenCode V2）。它包含多协议载荷纯函数单测，并在隔离服务端与本地模型替身下验证 `compaction.background` / `tool_output.max_bytes` 配置、首次压缩与二次更新压缩提示词替换、`NUDGE` 重试保护及非压缩请求隔离；输出保存在 `.opencode/runs/compaction-prompt.*/`，不调用真实模型或外部包源。

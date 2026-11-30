@@ -51,6 +51,9 @@ if "$container"; then
     done
     [ -d "$script_dir/models-md" ] || die 'missing models-md'
     for plugin_file in plugins/adopt-catalog.ts plugins/cap-context.ts \
+        plugins/compaction-prompt/package.json plugins/compaction-prompt/server.ts \
+        plugins/compaction-prompt/first.md plugins/compaction-prompt/update.md \
+        plugins/compaction-prompt/shared.md \
         plugins/orchestrator/package.json plugins/orchestrator/prompt.ts \
         plugins/orchestrator/rpc.ts plugins/orchestrator/server.ts plugins/orchestrator/tui.ts \
         plugins/deepseek-fallback/package.json plugins/deepseek-fallback/rpc.ts \
@@ -147,6 +150,11 @@ rm -rf -- "$target/plugins/deepseek-fallback"
 mkdir -p "$target/plugins/deepseek-fallback"
 for fallback_file in package.json rpc.ts server.ts tui.ts; do
     install -m 0644 "$script_dir/plugins/deepseek-fallback/$fallback_file" "$target/plugins/deepseek-fallback/$fallback_file"
+done
+rm -rf -- "$target/plugins/compaction-prompt"
+mkdir -p "$target/plugins/compaction-prompt"
+for compaction_file in package.json server.ts first.md update.md shared.md; do
+    install -m 0644 "$script_dir/plugins/compaction-prompt/$compaction_file" "$target/plugins/compaction-prompt/$compaction_file"
 done
 rm -f -- "$target/plugins/inject-model-skills.ts"
 git config --global user.email '40174982+HeXis-YS@users.noreply.github.com'

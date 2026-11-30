@@ -1,0 +1,8 @@
+{
+  "name": "compaction-prompt",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./server.ts"
+  }
+}
