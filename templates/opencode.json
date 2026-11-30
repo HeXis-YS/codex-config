@@ -2,7 +2,11 @@
   "$schema": "https://opencode.ai/config.json",
   "plugins": ["@acramsay/opencode-models-md"],
   "compaction": {
-    "buffer": "5%"
+    "buffer": "5%",
+    "background": false
+  },
+  "tool_output": {
+    "max_bytes": 32768
   },
   "agents": {
     "title": {
