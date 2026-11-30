@@ -49,7 +49,7 @@
 
 ## 维护
 
-维护约定见仓库级 [AGENTS.md](AGENTS.md)，全局规则的设计依据见[设计说明](docs/agent-rule-rationale.md)。
+维护约定见仓库级 [AGENTS.md](AGENTS.md)，规则、配置与插件的设计依据见[设计说明](docs/agent-rule-rationale.md)。
 
 验证入口：安装行为用 `./scripts/verify-opencode-install.sh`（需要 Linux、bubblewrap 和免密码 `sudo`，使用隔离 HOME 与真实只读挂载），事故取证脚本用 `./scripts/verify-incident-export.sh`。这些检查不验证实际模型或 API 服务的可用性。
 
