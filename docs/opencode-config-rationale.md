@@ -168,3 +168,42 @@
 
 - **已验证项**：`bash -n install.sh`、`bash -n scripts/verify-opencode-install.sh`、`git diff --check`；`./scripts/verify-opencode-install.sh`（覆盖宿主机零新增依赖、无 AVX2 跳过与 `.zvec-grep` 幂等追加、AVX2 模拟 `/proc/cpuinfo` + 本地 mock npm registry 下的首次安装、同版幂等零重下、跨版停旧 daemon/原子切换/清旧版、已装场景 503/非法 JSON/下载失败告警保留、全新离线 fail-close、篡改 shasum fail-close 且保留旧版、非托管 `~/.local/bin/zg` 保护及切回无 AVX2 清除 MCP 配置而不删 `~/.zvec-grep`）；对真实 npm 发布的 `@zvec/zvec-grep-linux-x64-gnu@0.3.1` 验证 SHA-1/SHA-512、tar 安全检查与 `checksums.json` 全部 24 文件校验通过（且在当前无 AVX2 容器证实运行 `bin/zg --version` 触发 `SIGILL`）；使用隔离 `opencode v2.4.3` 服务端与本地 stdio stub 验证生成的 `opencode.json` 加载并通过 MCP 建连。
 - **未验证项**：因当前容器 CPU 不支持 `AVX2`，**未**在真实 AVX2 硬件上执行真实 `zg` 二进制的端到端建索引、MCP `2026-07-28` 协议握手、elicitation 表单交互、常驻 daemon 文件监听自动刷新及运行中升级重连；也**未**修改当前容器的在线 `~/.config/opencode/` 或 `~/.gitignore_*`。
+
+## 不采纳 TokenEconomizer 插件（2026-11-30）
+
+外部对象：[microsoft/TokenEconomizer](https://github.com/microsoft/TokenEconomizer)（核对提交 `747b8016538c13da7ba9d455b89e5e6595bf5294`，2026-11-25，`pyproject.toml` 版本 `0.1.0`），对应论文 *TokenEconomizer: Experience-Driven Black-Box Cost Control for Coding Agents*（[`arXiv:2610.22732v1`](https://arxiv.org/abs/2610.22732)，2026-10-15 提交）；核对日期：2026-11-30。
+
+### 事实与来源
+
+1. **机制组成与论文基准结果**：
+   - 该项目将跨会话成本控制拆为三项机制：`microskills`（从已完成会话日志提取仓库级操作事实并在后续会话开头注入，插件默认 `off`）、`toolprune`（按历史未调用计数剔除工具 schema 或能力包，插件默认 `auto`）与 `loopguard`（按单轮工具调用流识别重复报错与编辑空转并插入提醒，插件默认 `nudge`）。
+   - 论文在 SWE-Bench（6 个仓库、277 道任务）的 5 组 agent–model 组合上报告平均 token 成本下降 18.4%–30.9%，Pass@1 相对默认基线变化为 -1.0 至 +2.6 个百分点；另在 Web-Bench 报告降本 16.0%–21.2%，CredData 报告 16.5%–19.6%，ReposVul 报告 6.4%–9.3%（§4.2–§4.3、Table 2）。
+   - 在 Claude Code 的单项消融实验（Table 2(a)）中，**`toolprune` 是单项降本幅度最大的机制**（Sonnet 5 为 -13.2%，Opus 4.8 为 -17.7%），高于 `microskills`（-11.8% / -14.3%）与 `loopguard`（-7.1% / -5.4%）。
+2. **`toolprune` 在论文实验与真实插件中的机制鸿沟**（核对上游源码 `tokeneconomizer/toolprune/tools.py`、`tokeneconomizer/toolprune/stage.py`、`tokeneconomizer/plugin/fold.py`、`tokeneconomizer/plugin/adapter.py`、`tokeneconomizer/plugin/denylist.py` 与 `tokeneconomizer/plugin/config.py`）：
+   - **实验侧依赖单任务无头前提与周期恢复**：基准实验面向单一、密封、无头（headless single-shot）的任务流；`tools.py` 中的 `INAPPLICABLE_TOOLS` 按构造直接排除编排/子代理、计划模式、问答、worktree、技能与 notebook 等工具；每道题运行前还调用 `judge_tools_for_task` 读取 issue 文本预判需加载的工具，并在任务流中周期性恢复全量目录执行 re-audit（Appendix H Table 6 显示 Claude Code 任务流末端平均屏蔽 14.5–15.1 个工具，每流同时执行 3.1–5.2 次全量 re-audit）。
+   - **真实插件静默剔除工具、Agent 无法按需召回、必须人工恢复**：真实交互插件中没有可预读的任务文本（`LiveAdapter.problem_statements()` 为空，不运行 `judge_tools_for_task`），也没有周期性全量 re-audit（`plugin/fold.py` 仅调用 `ToolingStage.after_task()` 累计未用计数，不调用包含 `evidence_reaudit` 的 `build_tools()`）。在默认 `toolprune = "auto"` 下，任何不在保护集（`INTERACTIVE_PROTECTED` / `COPILOT_PROTECTED` 或手动配置的 `toolprune_protect`）中的工具、MCP 服务或能力包，只要连续 `toolprune_evidence = 10` 个 prompt（跨至少 `toolprune_min_sessions = 2` 个会话）或连续 `toolprune_sessions = 5` 个会话未调用（`NotebookEdit` 与 Codex `image_media` 为 3 倍阈值），在仓库会话空闲 `toolprune_quiet_minutes = 60` 分钟（或满 24 小时）后，插件会自动向项目配置文件写入禁用规则（Claude Code 写入 `.claude/settings.local.json` 的 `permissions.deny`，Codex 写入 `.codex/config.toml` 关闭 `collaboration`/`goals`/`image_media`，Copilot CLI 写入 `.github/copilot/settings.local.json` 的 `disabledMcpServers`）。规则从下一会话起将这些工具从请求 schema 中彻底移除；模型既看不到该工具，也无法按需自行恢复。在 Claude Code 上，新增禁用项的一行启动提示仅显示在详细视图（`Ctrl+O`）中。除插件版本升级将该工具加入保护集外，系统不会自动恢复，只能由用户察觉缺失后手动运行 `toolprune restore` 并在新会话生效。
+3. **`loopguard` 与 `microskills` 的交互式落差**（核对上游 [`docs/PLUGIN.md`](https://github.com/microsoft/TokenEconomizer/blob/747b8016538c13da7ba9d455b89e5e6595bf5294/docs/PLUGIN.md) §2、§5）：
+   - 论文实验中 `loopguard` 判定卡顿时的 redirect 是终止当前进程并在同容器内重启新会话继续，二次判停直接中止任务；真实插件只能把提醒追加到 `PostToolUse` 返回的 `additionalContext` 中且从不自动中止。上游文档 §2 与 §5 明确指出：干预方式已经改变，实验结果不能直接继承给插件，且尚未在真实死循环中验证 redirect 是否能改变模型行为；同时，未触发已识别验证命令的轮次会被计为“ended green”从而放宽仓库基线（envelope），脚本启动的测试也无法被识别为验证，每次疑似卡顿还会额外发起后台 `te judge` 模型调用。
+   - `microskills` 在插件中默认关闭；启用 `distiller` 需经宿主 CLI 额外发起模型 side-call，其“3 会话确认 + 40% 需要率”预设同一仓库反复执行结构相似的任务，在已有 `AGENTS.md` 与规范项目入口、任务主题频繁切换的工程仓库中价值不明确。
+4. **OpenCode 适配仍为实验性且功能残缺**（核对上游 `README.md`、`docs/PLUGIN.md` §5 与 `plugin/opencode/tokeneconomizer.ts`）：
+   - OpenCode 支持标注为 experimental，仅在 `1.19.5`、`2.2.0` 与 `2.2.5`（CI）测试，未在 2.x 终端 TUI 中验证；无内置斜杠命令（管理命令需在终端执行 `~/.tokeneconomizer/bin/te --host opencode ...`）；2.x 下 `loopguard` 提示仅输出到服务端 stderr 而不在 TUI 显示；且 OpenCode 没有持久逐工具 deny 配置文件，`toolprune` 在 OpenCode 上并未实现（`nothing yet`）。
+
+### 用户试用观察与判断
+
+- 用户实际试用 `TokenEconomizer` 后放弃，认为其在日常工程中不实用。
+- 用户判断其中部分机制疑似偏向基准刷分，尤其针对 `toolprune` 指出：静默削减工具列表后，Agent 无法按需调取被隐藏的工具，必须由用户手动恢复，这在任务类型多变、需要随时调用长尾工具的复杂负载中属于灾难性行为。
+- 结合上述源码与论文核对（推断）：论文最大单项降本来自同质化无头基准下的 `toolprune`，且实验依赖 `INAPPLICABLE_TOOLS`、按题文本预判和周期 re-audit；在真实交互环境中这些前提均不成立，留给用户的反而是工具静默失效与人工排障恢复成本。
+
+### 决策、替代路径与重评条件
+
+- **决策**：本仓库**不集成** `microsoft/TokenEconomizer`，也不在自研插件中引入“按近期未用计数静默移除工具 schema、依赖用户手动恢复”的裁剪机制。
+- **本仓库对同类成本问题的替代思路**：
+  - **闲置工具 schema 占用上下文**：采用**可按需发现的延迟加载 / 命名空间收敛**，而非静默剥夺工具可见性。例如 OpenCode V2 原生 Code Mode（本仓库已在上节 `zvec_grep` 集成中启用 `codemode: true`），在不使用时仅保留极简 `execute` 与 `search(...)` 入口，Agent 遇到长尾需求时可自主检索并调用工具，避免“静默消失 + 人工 restore”。
+  - **防止空转与死循环**：由 [`plugins/orchestrator/`](../plugins/orchestrator/) 的 `general` 软超时巡检（`timeoutSec`）与 `orchestrator_interrupt` 提供显式可控的监督回路，而非黑盒启发式阈值与隐式 judge side-call。
+  - **降低长会话与重复探索成本**：由 [`plugins/cap-context.ts`](../plugins/cap-context.ts)（272K 上限）、`tool_output.max_bytes: 32768`、面向执行的 [`plugins/compaction-prompt/`](../plugins/compaction-prompt/) 以及仓库级 `AGENTS.md` 和固化入口脚本共同承担。
+- **重评条件**：仅当外部方案同时满足以下条件时才重新评估：（1）工具瘦身机制改为模型可自主发现并按需恢复的延迟加载协议（而非静默禁用 + 人工恢复），且相对 OpenCode 原生 Code Mode 具备明确增量收益；（2）在真实多轮复杂交互负载（而非无头 SWE-Bench 串行流）下有可复现的净降本与无质量退化证据；（3）对当前使用的 OpenCode 2.x TUI 提供完整、稳定的一等支持。
+
+### 复核与验证边界
+
+- **已验证项**：直接核对上游仓库 commit `747b8016538c13da7ba9d455b89e5e6595bf5294` 源码、文档与 `arXiv:2610.22732v1` 论文原文，并结合用户实际试用放弃的反馈确认上述差异与风险。
+- **未验证项**：未在当前仓库或隔离 `opencode v2.4.3` 环境中对该插件做定量基准测试，也未单独对 `microskills` 或 `loopguard` 做可控 A/B 实测。
