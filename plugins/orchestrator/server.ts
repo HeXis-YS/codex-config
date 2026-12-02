@@ -2,8 +2,9 @@ import { Plugin } from "@opencode/plugin"
 import { ORCHESTRATOR_PROMPT } from "./prompt"
 import { OrchestratorRpc, type OrchestratorStatus } from "./rpc"
 
-const DEFAULT_GENERAL_TIMEOUT_SEC = 180
-const MAX_TIMEOUT_SEC = 3600
+export const MIN_TIMEOUT_SEC = 300
+export const DEFAULT_GENERAL_TIMEOUT_SEC = 300
+export const MAX_TIMEOUT_SEC = 3600
 const MAX_SOFT_TIMEOUT_WAKES = 5
 const RECENT_TOOLS_LIMIT = 6
 const TEXT_SNIPPET_LIMIT = 400
@@ -37,10 +38,10 @@ const SUBAGENT_INPUT_SCHEMA = {
     },
     timeoutSec: {
       type: "number",
-      exclusiveMinimum: 0,
+      minimum: MIN_TIMEOUT_SEC,
       maximum: MAX_TIMEOUT_SEC,
       description:
-        "Optional soft timeout in seconds for a `general` subagent (ignored for other agents such as `explore`). When reached while still running, sends a progress snapshot to the orchestrator without killing the child. Defaults to 180s in orchestrator mode; passing it on a follow-up resets the timer.",
+        "Optional soft timeout in seconds for a `general` subagent (ignored for other agents such as `explore`). Minimum and default are 300s (5 minutes); maximum is 3600s. When reached while still running, sends a progress snapshot to the orchestrator without killing the child; passing it on a follow-up resets the timer.",
     },
   },
   required: ["agent", "description", "prompt"],
@@ -91,9 +92,10 @@ function formatDuration(ms: number): string {
   return rem === 0 ? `${min}m` : `${min}m${rem}s`
 }
 
-function parseTimeoutMs(value: unknown): number | undefined {
+export function parseTimeoutMs(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined
-  return Math.max(100, Math.round(Math.min(value, MAX_TIMEOUT_SEC) * 1000))
+  const clampedSec = Math.min(Math.max(value, MIN_TIMEOUT_SEC), MAX_TIMEOUT_SEC)
+  return Math.round(clampedSec * 1000)
 }
 
 function extractErrorText(value: unknown): string | undefined {

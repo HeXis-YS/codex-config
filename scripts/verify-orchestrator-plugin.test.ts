@@ -71,6 +71,26 @@ async function pickFreePort(): Promise<number> {
   })
 }
 
+test("parseTimeoutMs enforces 300s minimum and default while capping at 3600s", async () => {
+  mock.module("@opencode/plugin", () => ({
+    Plugin: { define: <T>(def: T) => def },
+  }))
+  const mod = await import("../plugins/orchestrator/server")
+  expect(mod.MIN_TIMEOUT_SEC).toBe(300)
+  expect(mod.DEFAULT_GENERAL_TIMEOUT_SEC).toBe(300)
+  expect(mod.MAX_TIMEOUT_SEC).toBe(3600)
+
+  expect(mod.parseTimeoutMs(undefined)).toBeUndefined()
+  expect(mod.parseTimeoutMs(0)).toBeUndefined()
+  expect(mod.parseTimeoutMs(-10)).toBeUndefined()
+  expect(mod.parseTimeoutMs(Number.NaN)).toBeUndefined()
+  expect(mod.parseTimeoutMs(1)).toBe(300_000)
+  expect(mod.parseTimeoutMs(180)).toBe(300_000)
+  expect(mod.parseTimeoutMs(300)).toBe(300_000)
+  expect(mod.parseTimeoutMs(420)).toBe(420_000)
+  expect(mod.parseTimeoutMs(9999)).toBe(3_600_000)
+})
+
 test("orchestrator plugin toggles per-session prompt injection while isolating other sessions and subagents", async () => {
   // Verify TUI plugin source transpiles cleanly and imports only host-provided or local modules.
   const tuiSource = readFileSync(join(root, "plugins", "orchestrator", "tui.ts"), "utf8")
@@ -260,8 +280,10 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
       }
 
       if (serialized.includes("LAUNCH_STUCK_GENERAL")) {
-        const timeoutMatch = serialized.match(/<orchestrator-timeout sessionID=\\"(ses_[^\\"]+)\\"/)
-        if (!timeoutMatch && toolResults.length === 0) {
+        const timeoutMatches = [...serialized.matchAll(/<orchestrator-timeout sessionID=\\"(ses_[^\\"]+)\\"[^>]*check=\\"(\d+)\/5\\"/g)]
+        const latestTimeout = timeoutMatches.at(-1)
+        const checkNum = latestTimeout ? Number(latestTimeout[2]) : 0
+        if (!latestTimeout && toolResults.length === 0) {
           return respondChoice(
             body.model,
             {
@@ -290,8 +312,16 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
             body.stream,
           )
         }
-        if (timeoutMatch && toolResults.length === 1) {
-          // On soft-timeout wake-up: first attempt interrupting an unrelated session (must be rejected).
+        if (checkNum === 1 && toolResults.length === 1) {
+          // On 1st soft-timeout wake-up: decide progress looks healthy and wait WITHOUT messaging the worker.
+          return respondChoice(
+            body.model,
+            { index: 0, message: { role: "assistant", content: "WAITING_ON_WORKER" }, finish_reason: "stop" },
+            body.stream,
+          )
+        }
+        if (checkNum >= 2 && toolResults.length === 1) {
+          // On 2nd automatic soft-timeout wake-up: first attempt interrupting an unrelated session (must be rejected).
           return respondChoice(
             body.model,
             {
@@ -318,7 +348,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
             body.stream,
           )
         }
-        if (timeoutMatch && toolResults.length === 2) {
+        if (checkNum >= 2 && toolResults.length === 2) {
           // Then interrupt the real stuck child session.
           return respondChoice(
             body.model,
@@ -334,7 +364,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
                     function: {
                       name: "orchestrator_interrupt",
                       arguments: JSON.stringify({
-                        sessionID: timeoutMatch[1],
+                        sessionID: latestTimeout![1],
                         reason: "worker stuck on task",
                       }),
                     },
@@ -346,7 +376,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
             body.stream,
           )
         }
-        if (timeoutMatch && toolResults.length >= 3) {
+        if (checkNum >= 2 && toolResults.length >= 3) {
           return respondChoice(
             body.model,
             { index: 0, message: { role: "assistant", content: "ORCHESTRATOR_HANDLED_TIMEOUT" }, finish_reason: "stop" },
@@ -392,106 +422,130 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
 
   mkdirSync("/tmp/opencode", { recursive: true })
   const project = mkdtempSync("/tmp/opencode/orchestrator-project.")
-  const port = await pickFreePort()
-  const baseUrl = `http://127.0.0.1:${port}`
-  const serverProc = Bun.spawn([binary, "serve", "--hostname", "127.0.0.1", "--port", String(port)], {
-    cwd: project,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const serverStderr = new Response(serverProc.stderr).text()
-  const stdoutLines: string[] = []
-  let password = ""
-  const reader = serverProc.stdout.getReader()
-  const decoder = new TextDecoder()
-  let buffered = ""
-  while (!password) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffered += decoder.decode(value, { stream: true })
-    const lines = buffered.split("\n")
-    buffered = lines.pop() ?? ""
-    for (const line of lines) {
-      stdoutLines.push(line)
-      const match = line.match(/^server password (\S+)$/)
-      if (match) password = match[1]!
-    }
-  }
-  const restStdout = (async () => {
-    while (true) {
+
+  const startServer = async (label: string) => {
+    const port = await pickFreePort()
+    const baseUrl = `http://127.0.0.1:${port}`
+    const serverProc = Bun.spawn([binary, "serve", "--hostname", "127.0.0.1", "--port", String(port)], {
+      cwd: project,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const serverStderr = new Response(serverProc.stderr).text()
+    const stdoutLines: string[] = []
+    let password = ""
+    const reader = serverProc.stdout.getReader()
+    const decoder = new TextDecoder()
+    let buffered = ""
+    while (!password) {
       const { value, done } = await reader.read()
       if (done) break
-      stdoutLines.push(decoder.decode(value, { stream: true }))
+      buffered += decoder.decode(value, { stream: true })
+      const lines = buffered.split("\n")
+      buffered = lines.pop() ?? ""
+      for (const line of lines) {
+        stdoutLines.push(line)
+        const match = line.match(/^server password (\S+)$/)
+        if (match) password = match[1]!
+      }
     }
-    return stdoutLines.join("\n")
-  })()
-  expect(password.length, `Missing server password; see ${run}`).toBeGreaterThan(0)
-  const authHeader = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
+    const restStdout = (async () => {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        stdoutLines.push(decoder.decode(value, { stream: true }))
+      }
+      return stdoutLines.join("\n")
+    })()
+    expect(password.length, `Missing server password (${label}); see ${run}`).toBeGreaterThan(0)
+    const authHeader = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
 
-  const api = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
-    const headers: Record<string, string> = { authorization: authHeader }
-    if (body !== undefined) headers["content-type"] = "application/json"
-    const res = await fetch(`${baseUrl}${path}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    })
-    const text = await res.text()
-    if (!res.ok) throw new Error(`${method} ${path} failed (${res.status}): ${text}`)
-    return (text ? JSON.parse(text) : undefined) as T
-  }
-
-  const rpc = async <T>(method: "status" | "set" | "toggle", input: Record<string, unknown>) => {
-    const res = await api<{ output: T }>(
-      "POST",
-      `/api/rpc/orchestrator/${method}?location[directory]=${encodeURIComponent(project)}`,
-      { input },
-    )
-    return res.output
-  }
-
-  const createSession = async (body: Record<string, unknown>) =>
-    (await api<{ data: { id: string } }>("POST", "/api/session", body)).data
-
-  const runTurn = async (sessionID: string, text: string) => {
-    const start = captured.length
-    await api("POST", `/api/session/${encodeURIComponent(sessionID)}/prompt`, { text })
-    await api("POST", `/api/experimental/session/${encodeURIComponent(sessionID)}/wait`)
-    const turns = captured.slice(start)
-    const primary = turns.filter((item) => item.model === "claude-fable-5-2")
-    const titles = turns.filter((item) => item.model === "title-model")
-    expect(primary.length).toBeGreaterThan(0)
-    const systemOf = (item: Captured) =>
-      JSON.stringify(item.messages.filter((m) => m.role === "system" || m.role === "developer"))
-    const mainReq = primary.sort((a, b) => systemOf(b).length - systemOf(a).length)[0]!
-    const toolName = (t: ToolDecl) => t.function?.name ?? t.name
-    const toolProps = (t: ToolDecl) => t.function?.parameters?.properties ?? t.parameters?.properties ?? {}
-    const subagentDecl = (mainReq.tools ?? []).find((t) => toolName(t) === "subagent")
-    return {
-      primarySystem: systemOf(mainReq),
-      titleSystems: titles.map(systemOf),
-      toolNames: (mainReq.tools ?? []).map(toolName).filter((n): n is string => Boolean(n)),
-      subagentHasTimeoutSec: Boolean(subagentDecl && "timeoutSec" in toolProps(subagentDecl)),
+    const api = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+      const headers: Record<string, string> = { authorization: authHeader }
+      if (body !== undefined) headers["content-type"] = "application/json"
+      const res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      })
+      const text = await res.text()
+      if (!res.ok) throw new Error(`${method} ${path} failed (${res.status}): ${text}`)
+      return (text ? JSON.parse(text) : undefined) as T
     }
+
+    const rpc = async <T>(method: "status" | "set" | "toggle", input: Record<string, unknown>) => {
+      const res = await api<{ output: T }>(
+        "POST",
+        `/api/rpc/orchestrator/${method}?location[directory]=${encodeURIComponent(project)}`,
+        { input },
+      )
+      return res.output
+    }
+
+    const createSession = async (body: Record<string, unknown>) =>
+      (await api<{ data: { id: string } }>("POST", "/api/session", body)).data
+
+    const runTurn = async (sessionID: string, text: string) => {
+      const start = captured.length
+      await api("POST", `/api/session/${encodeURIComponent(sessionID)}/prompt`, { text })
+      await api("POST", `/api/experimental/session/${encodeURIComponent(sessionID)}/wait`)
+      const turns = captured.slice(start)
+      const primary = turns.filter((item) => item.model === "claude-fable-5-2")
+      const titles = turns.filter((item) => item.model === "title-model")
+      expect(primary.length).toBeGreaterThan(0)
+      const systemOf = (item: Captured) =>
+        JSON.stringify(item.messages.filter((m) => m.role === "system" || m.role === "developer"))
+      const mainReq = primary.sort((a, b) => systemOf(b).length - systemOf(a).length)[0]!
+      const toolName = (t: ToolDecl) => t.function?.name ?? t.name
+      const toolProps = (t: ToolDecl) => t.function?.parameters?.properties ?? t.parameters?.properties ?? {}
+      const subagentDecl = (mainReq.tools ?? []).find((t) => toolName(t) === "subagent")
+      const timeoutSecSchema = subagentDecl
+        ? (toolProps(subagentDecl).timeoutSec as Record<string, unknown> | undefined)
+        : undefined
+      return {
+        primarySystem: systemOf(mainReq),
+        titleSystems: titles.map(systemOf),
+        toolNames: (mainReq.tools ?? []).map(toolName).filter((n): n is string => Boolean(n)),
+        subagentHasTimeoutSec: Boolean(timeoutSecSchema),
+        timeoutSecSchema,
+      }
+    }
+
+    const waitActive = async () => {
+      await api("GET", "/api/info")
+      type PluginList = {
+        data: { id: string; features: Record<string, boolean>; state: { status: string; error?: unknown } }[]
+      }
+      let orchestratorPlugin: PluginList["data"][number] | undefined
+      for (let i = 0; i < 100; i++) {
+        const plugins = await api<PluginList>("GET", `/api/plugin?location[directory]=${encodeURIComponent(project)}`)
+        writeFileSync(join(run, `plugins.${label}.json`), JSON.stringify(plugins, null, 2))
+        orchestratorPlugin = plugins.data.find((item) => item.id === "orchestrator")
+        if (orchestratorPlugin && orchestratorPlugin.state.status !== "loading") break
+        await Bun.sleep(100)
+      }
+      expect(orchestratorPlugin, `orchestrator plugin not discovered (${label}); see ${run}/plugins.${label}.json`).toBeDefined()
+      expect(orchestratorPlugin?.state.status).toBe("active")
+      expect(orchestratorPlugin?.features).toMatchObject({ server: true, tui: true })
+    }
+
+    const stop = async () => {
+      serverProc.kill()
+      await serverProc.exited
+      writeFileSync(join(run, `server.${label}.stdout.log`), await restStdout)
+      writeFileSync(join(run, `server.${label}.stderr.log`), await serverStderr)
+    }
+
+    await waitActive()
+    return { api, rpc, createSession, runTurn, stop }
   }
 
+  let activeServer: Awaited<ReturnType<typeof startServer>> | undefined
   try {
-    await api("GET", "/api/info")
-    type PluginList = {
-      data: { id: string; features: Record<string, boolean>; state: { status: string; error?: unknown } }[]
-    }
-    let orchestratorPlugin: PluginList["data"][number] | undefined
-    for (let i = 0; i < 100; i++) {
-      const plugins = await api<PluginList>("GET", `/api/plugin?location[directory]=${encodeURIComponent(project)}`)
-      writeFileSync(join(run, "plugins.json"), JSON.stringify(plugins, null, 2))
-      orchestratorPlugin = plugins.data.find((item) => item.id === "orchestrator")
-      if (orchestratorPlugin && orchestratorPlugin.state.status !== "loading") break
-      await Bun.sleep(100)
-    }
-    expect(orchestratorPlugin, `orchestrator plugin not discovered; see ${run}/plugins.json`).toBeDefined()
-    expect(orchestratorPlugin?.state.status).toBe("active")
-    expect(orchestratorPlugin?.features).toMatchObject({ server: true, tui: true })
+    // Phase 1: Unmodified installed plugin — verify prompt injection, tool schema (minimum/default 300s), isolation, and TUI.
+    activeServer = await startServer("default")
+    const { api, rpc, createSession, runTurn } = activeServer
 
     const sessionA = await createSession({
       location: { directory: project },
@@ -512,7 +566,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
     expect(turn1.toolNames).not.toContain("orchestrator_interrupt")
     expect(turn1.subagentHasTimeoutSec).toBe(false)
 
-    // 2. Manual ON via toggle on sessionA: injects exact ORCHESTRATOR_PROMPT and exposes timeoutSec + orchestrator_interrupt.
+    // 2. Manual ON via toggle on sessionA: injects exact ORCHESTRATOR_PROMPT and exposes timeoutSec (min/default 300s) + orchestrator_interrupt.
     const toggledOn = await rpc<OrchestratorStatus>("toggle", { sessionID: sessionA.id })
     expect(toggledOn).toEqual({ sessionID: sessionA.id, enabled: true })
     const sessionC = await createSession({
@@ -524,6 +578,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
     expect(turnC.primarySystem).toContain(JSON.stringify(ORCHESTRATOR_PROMPT).slice(1, -1))
     expect(turnC.toolNames).toContain("orchestrator_interrupt")
     expect(turnC.subagentHasTimeoutSec).toBe(true)
+    expect(turnC.timeoutSecSchema).toMatchObject({ type: "number", minimum: 300, maximum: 3600 })
     for (const titleSys of turnC.titleSystems) {
       expect(titleSys).not.toContain("## 指挥者模式")
     }
@@ -657,37 +712,57 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
     const turnHomeOff = await runTurn(homeCreatedID, "Disabled via TUI slash command")
     expect(turnHomeOff.primarySystem).not.toContain("## 指挥者模式")
 
-    // 7. Fast general subagent completes before timeoutSec and never fires a stale soft-timeout notice.
-    const fastParent = await createSession({
+    // Phase 2: Shorten only the isolated copy's timeout floor/default so real end-to-end soft-timeout timers
+    // can be exercised in seconds without adding test-only branches to production plugin code.
+    await activeServer.stop()
+    activeServer = undefined
+    const installedServerPath = join(env.XDG_CONFIG_HOME, "opencode", "plugins", "orchestrator", "server.ts")
+    const originalInstalledServer = readFileSync(installedServerPath, "utf8")
+    const acceleratedServer = originalInstalledServer
+      .replace("export const MIN_TIMEOUT_SEC = 300", "export const MIN_TIMEOUT_SEC = 0.4")
+      .replace("export const DEFAULT_GENERAL_TIMEOUT_SEC = 300", "export const DEFAULT_GENERAL_TIMEOUT_SEC = 0.7")
+    expect(acceleratedServer).not.toBe(originalInstalledServer)
+    writeFileSync(installedServerPath, acceleratedServer)
+
+    activeServer = await startServer("timers")
+    const { api: api2, rpc: rpc2, createSession: createSession2 } = activeServer
+    const unrelated2 = await createSession2({
       location: { directory: project },
       model: { providerID: "mock", id: "claude-fable-5-2" },
     })
-    await rpc<OrchestratorStatus>("set", { sessionID: fastParent.id, enabled: true })
-    await api("POST", `/api/session/${encodeURIComponent(fastParent.id)}/prompt`, { text: "LAUNCH_FAST_GENERAL" })
+    unrelatedSessionID = unrelated2.id
+
+    // 7. Fast general subagent completes before timeoutSec and never fires a stale soft-timeout notice.
+    const fastParent = await createSession2({
+      location: { directory: project },
+      model: { providerID: "mock", id: "claude-fable-5-2" },
+    })
+    await rpc2<OrchestratorStatus>("set", { sessionID: fastParent.id, enabled: true })
+    await api2("POST", `/api/session/${encodeURIComponent(fastParent.id)}/prompt`, { text: "LAUNCH_FAST_GENERAL" })
     let fastMessagesText = ""
     for (let i = 0; i < 80; i++) {
-      await api("POST", `/api/experimental/session/${encodeURIComponent(fastParent.id)}/wait`).catch(() => {})
-      fastMessagesText = JSON.stringify(await api<unknown>("GET", `/api/session/${encodeURIComponent(fastParent.id)}/message`))
+      await api2("POST", `/api/experimental/session/${encodeURIComponent(fastParent.id)}/wait`).catch(() => {})
+      fastMessagesText = JSON.stringify(await api2<unknown>("GET", `/api/session/${encodeURIComponent(fastParent.id)}/message`))
       if (fastMessagesText.includes("FAST_GENERAL_DONE")) break
       await Bun.sleep(100)
     }
     expect(fastMessagesText).toContain("FAST_GENERAL_DONE")
     await Bun.sleep(1800)
-    fastMessagesText = JSON.stringify(await api<unknown>("GET", `/api/session/${encodeURIComponent(fastParent.id)}/message`))
+    fastMessagesText = JSON.stringify(await api2<unknown>("GET", `/api/session/${encodeURIComponent(fastParent.id)}/message`))
     expect(fastMessagesText).not.toContain("<orchestrator-timeout")
 
     // 8. Slow explore subagent does NOT trigger soft timeout even when timeoutSec is passed.
-    const exploreParent = await createSession({
+    const exploreParent = await createSession2({
       location: { directory: project },
       model: { providerID: "mock", id: "claude-fable-5-2" },
     })
-    await rpc<OrchestratorStatus>("set", { sessionID: exploreParent.id, enabled: true })
-    await api("POST", `/api/session/${encodeURIComponent(exploreParent.id)}/prompt`, { text: "LAUNCH_SLOW_EXPLORE" })
+    await rpc2<OrchestratorStatus>("set", { sessionID: exploreParent.id, enabled: true })
+    await api2("POST", `/api/session/${encodeURIComponent(exploreParent.id)}/prompt`, { text: "LAUNCH_SLOW_EXPLORE" })
     let exploreMessagesText = ""
     for (let i = 0; i < 100; i++) {
-      await api("POST", `/api/experimental/session/${encodeURIComponent(exploreParent.id)}/wait`).catch(() => {})
+      await api2("POST", `/api/experimental/session/${encodeURIComponent(exploreParent.id)}/wait`).catch(() => {})
       exploreMessagesText = JSON.stringify(
-        await api<unknown>("GET", `/api/session/${encodeURIComponent(exploreParent.id)}/message`),
+        await api2<unknown>("GET", `/api/session/${encodeURIComponent(exploreParent.id)}/message`),
       )
       if (exploreMessagesText.includes("SLOW_EXPLORE_DONE")) break
       await Bun.sleep(100)
@@ -695,42 +770,52 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
     expect(exploreMessagesText).toContain("SLOW_EXPLORE_DONE")
     expect(exploreMessagesText).not.toContain("<orchestrator-timeout")
 
-    // 9. Stuck general subagent triggers soft timeout without auto-killing, rejects cross-session interrupt,
-    // and cleanly interrupts its own child while suppressing subsequent timeouts.
-    const stuckParent = await createSession({
+    // 9. Stuck general subagent:
+    //    - 1st soft timeout wakes orchestrator without messaging/killing the worker; orchestrator chooses to wait without calling subagent.
+    //    - 2nd soft timeout fires automatically while worker remains uninterrupted with zero extra follow-up messages.
+    //    - Orchestrator then fails cross-session interrupt and cleanly interrupts its own child, stopping further checks.
+    const stuckParent = await createSession2({
       location: { directory: project },
       model: { providerID: "mock", id: "claude-fable-5-2" },
     })
-    await rpc<OrchestratorStatus>("set", { sessionID: stuckParent.id, enabled: true })
-    await api("POST", `/api/session/${encodeURIComponent(stuckParent.id)}/prompt`, { text: "LAUNCH_STUCK_GENERAL" })
+    await rpc2<OrchestratorStatus>("set", { sessionID: stuckParent.id, enabled: true })
+    await api2("POST", `/api/session/${encodeURIComponent(stuckParent.id)}/prompt`, { text: "LAUNCH_STUCK_GENERAL" })
     let stuckMessagesText = ""
-    for (let i = 0; i < 120; i++) {
-      await api("POST", `/api/experimental/session/${encodeURIComponent(stuckParent.id)}/wait`).catch(() => {})
+    for (let i = 0; i < 160; i++) {
+      await api2("POST", `/api/experimental/session/${encodeURIComponent(stuckParent.id)}/wait`).catch(() => {})
       stuckMessagesText = JSON.stringify(
-        await api<unknown>("GET", `/api/session/${encodeURIComponent(stuckParent.id)}/message`),
+        await api2<unknown>("GET", `/api/session/${encodeURIComponent(stuckParent.id)}/message`),
       )
       if (stuckMessagesText.includes("ORCHESTRATOR_HANDLED_TIMEOUT")) break
       await Bun.sleep(100)
     }
     writeFileSync(join(run, "stuck-parent-messages.json"), stuckMessagesText)
-    expect(stuckMessagesText).toContain("<orchestrator-timeout")
+    expect(stuckMessagesText).toContain('check=\\"1/5\\"')
+    expect(stuckMessagesText).toContain('check=\\"2/5\\"')
+    expect(stuckMessagesText).toContain("WAITING_ON_WORKER")
     expect(stuckMessagesText).toContain("not a child session of orchestrator session")
     expect(stuckMessagesText).toContain("已中止子会话")
     expect(stuckMessagesText).toContain("git status")
     expect(stuckMessagesText).toContain("ORCHESTRATOR_HANDLED_TIMEOUT")
     expect(slowGeneralAborted).toBe(true)
 
+    const childMatch = stuckMessagesText.match(/<orchestrator-timeout sessionID=\\"(ses_[^\\"]+)\\"/)
+    expect(childMatch).not.toBeNull()
+    const childMessages = await api2<{ data: { type?: string }[] }>(
+      "GET",
+      `/api/session/${encodeURIComponent(childMatch![1]!)}/message`,
+    )
+    const childUserPrompts = childMessages.data.filter((m) => m.type === "user")
+    expect(childUserPrompts.length).toBe(1)
+
     const timeoutCountBefore = (stuckMessagesText.match(/<orchestrator-timeout/g) ?? []).length
     await Bun.sleep(1200)
     const stuckMessagesAfter = JSON.stringify(
-      await api<unknown>("GET", `/api/session/${encodeURIComponent(stuckParent.id)}/message`),
+      await api2<unknown>("GET", `/api/session/${encodeURIComponent(stuckParent.id)}/message`),
     )
     expect((stuckMessagesAfter.match(/<orchestrator-timeout/g) ?? []).length).toBe(timeoutCountBefore)
   } finally {
-    serverProc.kill()
-    await serverProc.exited
-    writeFileSync(join(run, "server.stdout.log"), await restStdout)
-    writeFileSync(join(run, "server.stderr.log"), await serverStderr)
+    if (activeServer) await activeServer.stop()
     providerServer.stop(true)
     rmSync(project, { recursive: true, force: true })
   }

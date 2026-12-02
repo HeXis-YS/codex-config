@@ -83,9 +83,13 @@
 
 **决策与取舍**：
 
-- **仅针对 `general` 的软超时**：通过 `ctx.tool.transform` 扩展内置 `subagent` 入参 schema，增加可选 `timeoutSec`（默认 180 秒，上限 3600 秒）并在透传原执行器前剥离该字段；仅在调用方为开启 `/orchestrator` 的根会话且目标 `agent === "general"` 时挂载计时器（`explore` 等其他子代理即使传参也忽略）。到点时通过 `ctx.event.subscribe` 累计的步数、重试数、最近工具调用与 `ctx.session.context` 摘录汇总为 `<orchestrator-timeout>` 合成消息唤醒指挥者，不自动强杀；单轮最多自动唤醒 5 次，发送 `subagent(sessionID)` 跟进时重置计时与次数，子会话完成、失败、中止或关闭指挥者模式时自动取消计时器。
+- **仅针对 `general` 的软超时**：通过 `ctx.tool.transform` 扩展内置 `subagent` 入参 schema，增加可选 `timeoutSec`（最初实现默认 180 秒、无实质下限；2026-12-02 调整为**默认且最低 300 秒 / 5 分钟**，上限 3600 秒，见下条补充）并在透传原执行器前剥离该字段；仅在调用方为开启 `/orchestrator` 的根会话且目标 `agent === "general"` 时挂载计时器（`explore` 等其他子代理即使传参也忽略）。到点时通过 `ctx.event.subscribe` 累计的步数、重试数、最近工具调用与 `ctx.session.context` 摘录汇总为 `<orchestrator-timeout>` 合成消息唤醒指挥者，**只读采集、不向子代理发消息也不自动强杀**；单轮最多自动唤醒 5 次，发送 `subagent(sessionID)` 跟进时重置计时与次数，子会话完成、失败、中止或关闭指挥者模式时自动取消计时器。
 - **仅提供 `orchestrator_interrupt`（不提供删除）**：新增顶层工具调用 `ctx.session.interrupt({ sessionID, resume: false })` 中止运行中的子会话并保留完整记录供事后排查；调用前严格校验调用方为开启 `/orchestrator` 的根会话且目标属于其后代会话（fail-close），并在返回文本中提醒检查 `git status` / `git diff` 以核对已落盘改动。未开启 `/orchestrator` 的主会话与所有子会话在 `context` hook 中同时剥离 `timeoutSec` 字段与 `orchestrator_interrupt` 工具，保持零上下文噪音。
-- **提示词同步**：更新 `plugins/orchestrator/prompt.ts`，明确派发 `general` 时按任务难度设置 `timeoutSec`，并在观察到 worker 难以完成任务时视情况通过 `subagent(sessionID)` 给予提示、先中止后拆分重派，或直接由指挥者自己接手完成。
+- **提示词同步**：更新 `plugins/orchestrator/prompt.ts`，明确派发 `general` 时按任务难度设置 `timeoutSec`（默认且最低 300 秒，上限 3600 秒），并在观察到 worker 难以完成任务时视情况通过 `subagent(sessionID)` 给予提示、先中止后拆分重派，或直接由指挥者自己接手完成。
+- **最低与默认软超时调整至 300 秒（2026-12-02 修订）**：
+  - **事实与原因**：原配置允许模型传入极小 `timeoutSec`（schema 仅设 `exclusiveMinimum: 0`，运行时夹紧至 `0.1s`）且默认 180 秒，较复杂编码任务容易触发过于频繁的巡检。
+  - **决策与取舍**：将 `MIN_TIMEOUT_SEC` 与 `DEFAULT_GENERAL_TIMEOUT_SEC` 统一提高到 `300`（schema `minimum: 300` + `parseTimeoutMs` 运行时下限夹紧，生产代码不引入测试专用分支或额外开关）；巡检本身只读采集子会话状态且不强制向 worker 发送跟进消息（单轮前 5 次自动续期，进度正常可直接保持等待），因此不在提示词中增加额外禁止条款，保持原有指挥者判断空间。代价是单次巡检最小响应延迟从 180 秒变为 5 分钟，对极短任务的卡死发现略慢，但减少了正常长任务的中途唤醒频率。
+  - **未采纳项、未验证边界与重评条件**：未新增独立的“静默续期/禁用巡检”工具或会话级开关；端到端测试采用本地模型替身检验 schema、下限夹紧、不发消息自动续期与中止机制，未在线上真实模型上统计指令遵从率。若后续真实使用中发现 5 分钟仍频繁打扰或需要按任务关闭巡检，再基于实测现象调整参数或增加开关。
 
 ## 同步会话压缩、工具输出上限与自定义压缩提示词（2026-11-30）
 
