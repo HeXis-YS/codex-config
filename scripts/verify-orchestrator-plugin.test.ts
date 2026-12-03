@@ -395,7 +395,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
 
   const configPath = join(env.XDG_CONFIG_HOME, "opencode", "opencode.json")
   const config = await Bun.file(configPath).json()
-  // Test only the local orchestrator plugin without network calls to npm for models-md.
+  // Test only the local orchestrator plugin without loading unrelated hooks.
   delete config.plugins
   config.providers = {
     mock: {
@@ -417,6 +417,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
   }
   await Bun.file(join(env.XDG_CONFIG_HOME, "opencode", "plugins", "adopt-catalog.ts")).delete()
   await Bun.file(join(env.XDG_CONFIG_HOME, "opencode", "plugins", "cap-context.ts")).delete()
+  rmSync(join(env.XDG_CONFIG_HOME, "opencode", "plugins", "models-md.ts"), { force: true })
   rmSync(join(env.XDG_CONFIG_HOME, "opencode", "plugins", "deepseek-fallback"), { recursive: true, force: true })
   writeFileSync(configPath, JSON.stringify(config, null, 2))
 

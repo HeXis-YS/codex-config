@@ -25,13 +25,13 @@
 - [配置模板](templates/opencode.json)：模型服务、同步会话压缩、工具输出上限（32 KiB）与子代理默认模型配置。
 - [全局规则](AGENTS.global.md)：安装为用户级 `AGENTS.md`，约定 Agent 的协作与工程行为。
 - [技能](skills/)：按任务选用的能力包，用法见各目录的 `SKILL.md`；例如 [Git 操作](skills/git/SKILL.md)、[技术写作](skills/write-docs/SKILL.md)和[独立事故审查](skills/review-incident/SKILL.md)。
-- [模型专用约束](models-md/)：按 models-md 的文件名约定组织，安装器原样复制到配置目录；不作为技能注册。
+- [模型专用约束](models-md/)：由 [`config.yaml`](models-md/config.yaml) 显式映射模型模式与提示词文件；安装器原样复制目录到配置目录，不作为技能注册。
 - [adopt-catalog 插件](plugins/adopt-catalog.ts)：为聚合渠道 `vti` 下的模型按 ID 自动继承内置 `anthropic`、`google`、`openai` 目录的协议包、路径前缀、能力、思考档位与上限定义，无需在配置文件中复制模型参数。
 - [cap-context 插件](plugins/cap-context.ts)：限制部分模型的上下文与输入上限。
 - [orchestrator 插件](plugins/orchestrator/)：按会话手动开启或关闭指挥者模式；所有模型的新会话默认关闭，在 TUI 中通过 `/orchestrator`（支持 `on`、`off`、`status`）或命令面板「切换指挥者模式」控制。开启后仅向当前主会话注入指挥者提示词、为 `subagent` 增加 `timeoutSec` 软超时参数（仅作用于 `general` 子代理，默认且最低 300 秒、上限 3600 秒，到点向指挥者推送进度快照而不向子代理发消息或自动中止；`explore` 不设超时），并暴露受父子会话归属校验保护的 `orchestrator_interrupt` 工具用于中止卡死的子会话；不向未开启会话或 `subagent` 子会话暴露这些扩展。
 - [deepseek-fallback 插件](plugins/deepseek-fallback/)：当会话请求 `opencode/deepseek-v4.1-flash-free` 返回免费额度不足或限流（如 `provider.free-limit`、`QuotaExceeded`、`RateLimit`、HTTP `402`/`429`）时，在当前请求的重试阶段原位切换到 `openrouter/deepseek/deepseek-v4.1-flash-1017`，并在 TUI 弹出携带上游错误信息与重置时间提示的 Toast；不影响其他模型、辅助摘要请求或普通 5xx 重试。
 - [compaction-prompt 插件](plugins/compaction-prompt/)：通过 `http.request` 钩子仅在 `kind === "compaction"` 请求中按首次压缩与更新压缩分别替换 OpenCode 内置压缩提示词，保留已核实证据、修改与验证记录及已排除路径，同时兼容 OpenCode 的二级标题校验并跳过模板重试 `NUDGE`；提示词正文拆分为 [`first.md`](plugins/compaction-prompt/first.md)、[`update.md`](plugins/compaction-prompt/update.md) 与 [`shared.md`](plugins/compaction-prompt/shared.md)，每次压缩按需读取，方便直接调整。
-- [models-md 插件](https://github.com/acramsay/opencode-models-md)：每次模型请求前注入匹配的约束正文：`gpt-6` 注入 [`gpt-6.md`](models-md/gpt-6.md)，`claude-fable-5-2` 注入 [`claude-fable-5-2.md`](models-md/claude-fable-5-2.md)，`claude-opus-5-5` 注入 [`claude-opus-5-5.md`](models-md/claude-opus-5-5.md)（均包含 `-*` 连字符后缀变体及跨 provider 路由）。文件名按连字符边界匹配，`gpt-6.1-sol` 这类点号版本不会匹配 `gpt-6.md`。安装器把 `models-md/` 复制到配置目录；修改后重新安装。这些约束不能通过技能工具显式调用。
+- [models-md 插件](plugins/models-md.ts)：零外部依赖的本地 V2 服务端插件，仅在主循环模型请求前按 `models-md/config.yaml` 中的 `*` 模式映射并注入 Markdown 正文；默认映射 `gpt-6`、`claude-fable-5-2`、`claude-opus-5-5` 及其连字符后缀变体，`gpt-6.1-sol` 不匹配。插件每次请求重新读取映射和命中文件，修改后无需重启 OpenCode；这些约束不能通过技能工具显式调用。
 - [备份脚本](backup.sh)：备份和恢复 OpenCode 用户数据与状态，用于容器间迁移。
 
 ## 备份与迁移
@@ -54,7 +54,7 @@
 
 验证入口：安装行为用 `./scripts/verify-opencode-install.sh`（需要 Linux、bubblewrap、免密码 `sudo`、`jq`、`python3`、`curl`、`tar`、`sha1sum`、`sha256sum`，使用隔离 HOME、真实只读挂载、模拟 `/proc/cpuinfo` 与本地 mock npm registry 覆盖无 AVX2 跳过及 AVX2 安装/升级/告警保留/校验失败路径），事故取证脚本用 `./scripts/verify-incident-export.sh`。这些检查不验证实际模型、真实 `zg` 二进制在 AVX2 硬件上的运行或 API 服务的可用性。
 
-模型规则注入用 `bun test scripts/verify-model-instructions.test.ts`（需要 Bun、OpenCode V2 和 npm registry 网络访问）。它使用隔离 HOME、本地接口替身和发布版插件，捕获真实出站请求；输出保存在 `.opencode/runs/models-md.*/`，不调用真实模型。可用 `MODELS_MD_TEST_CACHE=/absolute/path` 复用一次验证的包缓存，避免重复下载依赖。
+模型规则注入用 `bun test scripts/verify-model-instructions.test.ts`（需要 Bun 和 OpenCode V2）。它离线验证配置解析、通配符、顺序、路径安全与 fail-close，并使用隔离 HOME、安装器和本地 provider 替身捕获真实 OpenCode 请求；不访问 npm registry，也不调用真实模型。运行条件、差异快照、原始请求与测试结果保存在 `.opencode/runs/models-md.*/`。
 
 指挥者模式插件用 `bun test scripts/verify-orchestrator-plugin.test.ts`（需要 Bun 和 OpenCode V2）。它启动隔离的 OpenCode 服务端与本地模型替身，检验新会话默认关闭、按会话手动开关、跨会话隔离、`subagent` 子会话不继承、TUI 命令交互，以及 `general` 软超时唤醒、`explore` 不触发超时与 `orchestrator_interrupt` 归属隔离和中止行为；输出保存在 `.opencode/runs/orchestrator.*/`，不调用真实模型或外部包源。
 

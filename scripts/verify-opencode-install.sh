@@ -113,6 +113,7 @@ done
 for model in gpt-6 claude-fable-5-2 claude-opus-5-5; do
     cmp "$root/models-md/$model.md" "$target/models-md/$model.md"
 done
+cmp "$root/models-md/config.yaml" "$target/models-md/config.yaml"
 # Earlier layouts are removed, and the merged reference stays available.
 [ ! -e "$target/model-skills" ]
 [ ! -e "$target/models-md/references" ]
@@ -120,6 +121,7 @@ done
 grep -q '^#### 新增测试的依据$' "$target/models-md/gpt-6.md"
 cmp "$root/plugins/adopt-catalog.ts" "$target/plugins/adopt-catalog.ts"
 cmp "$root/plugins/cap-context.ts" "$target/plugins/cap-context.ts"
+cmp "$root/plugins/models-md.ts" "$target/plugins/models-md.ts"
 [ ! -e "$target/plugins/commander" ]
 diff -r "$root/plugins/orchestrator" "$target/plugins/orchestrator"
 diff -r "$root/plugins/deepseek-fallback" "$target/plugins/deepseek-fallback"
@@ -156,6 +158,8 @@ run_install "$fresh_home" "$tmp/fresh-config" legacy
 cmp "$root/templates/opencode.json" "$tmp/fresh-config/opencode/opencode.json"
 cmp "$root/AGENTS.global.md" "$tmp/fresh-config/opencode/AGENTS.md"
 cmp "$root/plugins/adopt-catalog.ts" "$tmp/fresh-config/opencode/plugins/adopt-catalog.ts"
+cmp "$root/plugins/models-md.ts" "$tmp/fresh-config/opencode/plugins/models-md.ts"
+cmp "$root/models-md/config.yaml" "$tmp/fresh-config/opencode/models-md/config.yaml"
 diff -r "$root/plugins/orchestrator" "$tmp/fresh-config/opencode/plugins/orchestrator"
 diff -r "$root/plugins/deepseek-fallback" "$tmp/fresh-config/opencode/plugins/deepseek-fallback"
 diff -r "$root/plugins/compaction-prompt" "$tmp/fresh-config/opencode/plugins/compaction-prompt"
@@ -214,6 +218,7 @@ for container in first second; do
     cmp "$root/AGENTS.global.md" "$container_target/AGENTS.md"
     cmp "$root/plugins/adopt-catalog.ts" "$container_target/plugins/adopt-catalog.ts"
     cmp "$root/plugins/cap-context.ts" "$container_target/plugins/cap-context.ts"
+    cmp "$root/plugins/models-md.ts" "$container_target/plugins/models-md.ts"
     diff -r "$root/plugins/orchestrator" "$container_target/plugins/orchestrator"
     diff -r "$root/plugins/deepseek-fallback" "$container_target/plugins/deepseek-fallback"
     diff -r "$root/plugins/compaction-prompt" "$container_target/plugins/compaction-prompt"
@@ -221,6 +226,7 @@ for container in first second; do
     for model in gpt-6 claude-fable-5-2 claude-opus-5-5; do
         cmp "$root/models-md/$model.md" "$container_target/models-md/$model.md"
     done
+    cmp "$root/models-md/config.yaml" "$container_target/models-md/config.yaml"
     # No local skills may be installed underneath the temporary read-only mount.
     [ -z "$(ls -A "$container_target/skills")" ]
 done

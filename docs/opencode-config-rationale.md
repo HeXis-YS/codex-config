@@ -7,7 +7,7 @@
 
 ## 配置直接替换（2026-11-18）
 
-用户更新了 `templates/opencode.json`，使其成为完整配置，并要求安装器直接替换 `opencode.json`，不再按键递归合并。模板现在包含 `$schema` 和 models-md 插件；安装器直接覆盖目标文件，保留 0600 权限。这样模板是唯一配置来源，安装结果可预测，`jq` 也不再是安装依赖。代价是目标容器对 `opencode.json` 的本地修改会在安装时丢失；README 已提示执行前备份。上一节描述的按键合并和插件列表保留行为不再适用。
+用户更新了 `templates/opencode.json`，使其成为完整配置，并要求安装器直接替换 `opencode.json`，不再按键递归合并。当时模板包含 `$schema` 和 models-md 外部插件；2026-12-02 移除外部插件项后，由本地插件自动加载，模板不需要声明本地插件。安装器直接覆盖目标文件，保留 0600 权限。这样模板是唯一配置来源，安装结果可预测，`jq` 也不再是安装依赖。代价是目标容器对 `opencode.json` 的本地修改会在安装时丢失；README 已提示执行前备份。上一节描述的按键合并和插件列表保留行为不再适用。
 
 ## 子代理模型分工（2026-11-18）
 
@@ -215,3 +215,25 @@
 
 - **已验证项**：直接核对上游仓库 commit `747b8016538c13da7ba9d455b89e5e6595bf5294` 源码、文档与 `arXiv:2610.22732v1` 论文原文，并结合用户实际试用放弃的反馈确认上述差异与风险。
 - **未验证项**：未在当前仓库或隔离 `opencode v2.4.3` 环境中对该插件做定量基准测试，也未单独对 `microskills` 或 `loopguard` 做可控 A/B 实测。
+
+## 本地模型规则注入插件（2026-12-02）
+
+对应制品：[`plugins/models-md.ts`](../plugins/models-md.ts)、[`models-md/config.yaml`](../models-md/config.yaml)、[`templates/opencode.json`](../templates/opencode.json)、[`install.sh`](../install.sh)、[`scripts/verify-model-instructions.test.ts`](../scripts/verify-model-instructions.test.ts) 与 [`scripts/verify-opencode-install.sh`](../scripts/verify-opencode-install.sh)。
+
+### 背景与运行依据
+
+此前 `@acramsay/opencode-models-md` 作为 `templates/opencode.json` 中唯一的 npm 插件依赖，依据 Markdown 文件名隐式确定模型匹配规则。仓库此次要求用本地 OpenCode V2 插件完整替代它，并明确配置映射、通配符语义、文件访问边界和失败行为。OpenCode V2 服务端插件由配置目录下的 `plugins/*.ts` 自动发现；官方 [Server Plugins 文档](https://opencode.ai/docs/build/plugins/server)（核对日期：2026-12-02）说明 `session.hook("context")` 修改 agent loop 的模型请求，包含工具调用续轮，压缩、标题和 transient generate 使用各自独立的 hook。Bun 官方 [YAML 文档](https://bun.sh/docs/runtime/yaml)（核对日期：2026-12-02）提供 `Bun.YAML.parse`，语法错误会抛出 `SyntaxError`。本仓库验证环境为 OpenCode `v2.4.3`、Bun `1.4.5`；真实请求测试使用本机 OpenAI-compatible mock provider，不访问 registry 或真实模型。
+
+### 决策、取舍与边界
+
+- **自研本地服务端插件，不保留外部依赖**：`plugins/models-md.ts` 只导入 OpenCode 插件 SDK 与 Node 标准库，按官方 V2 插件契约注册 context hook；不注册 TUI、RPC 或其他接口。每次 agent-loop 请求实时读取 `models-md/config.yaml` 与本次命中的提示词文件，因此配置和正文可在运行中热生效，无需重启或维护 watcher、缓存失效机制。安装器将插件直接复制到 `$target/plugins/`，本地插件自动加载；模板移除 npm 插件引用，模型提示词与规则目录仍整体复制到 `$target/models-md/`。这样不再依赖 npm registry、外部包版本和外部插件匹配实现；代价是本仓库承担插件实现、测试和 OpenCode V2 契约跟进责任。
+- **映射单独写入 YAML，不采用文件名约定或 frontmatter**：`config.yaml` 是唯一映射真源，规则顺序显式可审查；Markdown 只存正文，不把文件名限制成模型 ID，也不让提示词元数据与正文格式耦合。顶层和规则对象均严格拒绝未知字段，`exclude` 不属于当前契约；模型和提示词字段只接受非空字符串或非空字符串数组。配置错误时不推断默认映射，也不退回文件名匹配。代价是新增提示词必须同步添加映射规则，不能只靠创建文件启用。
+- **使用字面量加纯 `*`，不使用正则或 `exclude`**：`*` 匹配零个或多个任意字符（包含 `/`），其他字符按字面匹配并全串锚定。精确匹配和模式行为可直接预测，避免正则语法扩大配置能力或将模型 ID 中的 `.`、`/`、`:` 等字符误解释。`gpt-6` 与 `gpt-6-*` 两条显式模式能覆盖精确 ID 和连字符后缀，而不匹配 `gpt-6.1-sol`；当前不提供排除表达式，以免加入额外优先级与例外规则。
+- **同时匹配三个去重候选目标**：对 `{ providerID, id }` 生成 `${providerID}/${id}`、完整 `id` 和 `id` 最后一段，并按规则及 prompts 的配置顺序收集、按规范化相对路径去重。例如 OpenRouter 的 `providerID=openrouter`、`id=deepseek/deepseek-v4.1-flash-1017` 可由 `openrouter/deepseek/*` 限定渠道，或由 `deepseek/deepseek-v4.1-flash*` 按 model ID 匹配并跨渠道复用；`vti/*` 只匹配 provider 目标，不会因 `vti-chat` 前缀相似而命中。代价是面向叶级 ID 的通用规则有意可跨 provider 命中；需要渠道隔离时应在模式中显式写 provider 前缀。
+- **限制为服务端主循环注入并 fail-close**：context hook 仅作用于 OpenCode agent loop；不影响独立的压缩、标题和 generate 请求，也不增加 TUI 展示或开关。每次注入前先解析并验证完整配置，确定命中文件后一次性读取全部正文、拒绝空文件，并用 `realpathSync` 确认文件仍处于真实配置根目录内（包括符号链接目标）；只有全部成功才依序追加 system text。任何错误统一写入 `[models-md]` 日志并跳过本次全部提示词，不抛出异常使模型请求崩溃。此处的 fail-close 是“不发送部分规则”，不是权限控制：OpenCode 请求仍会继续，提示词注入也不保证模型遵循。
+- **未采纳项**：不自动按文件名匹配、不解析 frontmatter、不使用正则或 `exclude`、不增加 UI/RPC/管理命令、不缓存配置、不内置默认配置或静默回退。这些机制均非本次明确映射与热更新契约所需。
+
+### 复核与验证边界
+
+- **已验证项**：`bun test scripts/verify-model-instructions.test.ts` 离线覆盖 YAML 结构、未知键（含 `exclude`）、通配符及正则特殊字符、候选串、渠道隔离、顺序去重、路径穿越与符号链接越界、提示词缺失/为空时不注入部分正文；隔离 HOME 下通过 `install.sh` 和 OpenCode V2 `run --standalone --auto` 请求本地 mock provider，覆盖仓库默认三份约束的匹配与非匹配、同模型按序注入多份提示词、跨前缀共享，以及 OpenRouter provider/model ID 形态。安装脚本测试另核对 legacy、fresh、共享只读技能容器中的插件和 YAML 映射复制。
+- **未验证项与重评条件**：未对真实模型评估提示词遵循率，未连接 OpenRouter 或真实上游 provider 验证协议路由，未在 OpenCode `v2.4.3` 以外版本验证 hook 兼容性，也未对 Windows 文件系统路径语义进行运行测试。若 OpenCode 改动本地插件自动发现、context hook 请求范围或事件模型字段，或未来需要 `exclude`、额外匹配语义及跨平台路径支持，再基于相应契约与复现用例重评，不预先添加兼容层。

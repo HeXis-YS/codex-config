@@ -1,0 +1,16 @@
+rules:
+  - models:
+      - gpt-6
+      - gpt-6-*
+    prompts:
+      - gpt-6.md
+  - models:
+      - claude-fable-5-2
+      - claude-fable-5-2-*
+    prompts:
+      - claude-fable-5-2.md
+  - models:
+      - claude-opus-5-5
+      - claude-opus-5-5-*
+    prompts:
+      - claude-opus-5-5.md
