@@ -237,3 +237,19 @@
 
 - **已验证项**：`bun test scripts/verify-model-instructions.test.ts` 离线覆盖 YAML 结构、未知键（含 `exclude`）、通配符及正则特殊字符、候选串、渠道隔离、顺序去重、路径穿越与符号链接越界、提示词缺失/为空时不注入部分正文；隔离 HOME 下通过 `install.sh` 和 OpenCode V2 `run --standalone --auto` 请求本地 mock provider，覆盖仓库默认三份约束的匹配与非匹配、同模型按序注入多份提示词、跨前缀共享，以及 OpenRouter provider/model ID 形态。安装脚本测试另核对 legacy、fresh、共享只读技能容器中的插件和 YAML 映射复制。
 - **未验证项与重评条件**：未对真实模型评估提示词遵循率，未连接 OpenRouter 或真实上游 provider 验证协议路由，未在 OpenCode `v2.4.3` 以外版本验证 hook 兼容性，也未对 Windows 文件系统路径语义进行运行测试。若 OpenCode 改动本地插件自动发现、context hook 请求范围或事件模型字段，或未来需要 `exclude`、额外匹配语义及跨平台路径支持，再基于相应契约与复现用例重评，不预先添加兼容层。
+
+## Google Provider 切换至 NekoAPI 并固定传统协议包（2026-12-08）
+
+对应制品：[`templates/opencode.json`](../templates/opencode.json)。
+
+### 事实与来源
+
+- OpenCode 升级至 `v2.4.5` 后，内置 `google` provider 的默认 `package` 从 `@opencode/ai/providers/google`（`generateContent` / `:streamGenerateContent`）变更为 `@opencode/ai/providers/google/interactions`（Gemini Interactions API，请求 `POST {baseURL}/interactions`）。实测 `/api/model` 显示，除 `google/gemini-2.5-flash-lite` 仍为 `@opencode/ai/providers/google` 外，其余 `google/*` 模型（含 `gemini-4-neon`、`gemini-4-hydrogen` 等）均解析为 `@opencode/ai/providers/google/interactions`。
+- 2026-12-08 在当前沙箱容器实测（已为 `nekoapi.ai` 启用 Docker Sandboxes 代理 MITM 与 `sbx-cs-nekocode` 凭据注入）：`POST https://nekoapi.ai/v1beta/interactions` 返回 HTTP `404`（`接口不存在 (Not found.)`），与失败会话日志一致；`POST https://nekoapi.ai/v1beta/models/gemini-4-neon:streamGenerateContent` 鉴权通过并进入上游模型处理。
+- 隔离 `opencode serve` 实测确认，在 `opencode.json` 的 `providers.google` 顶层显式声明 `"package": "@opencode/ai/providers/google"` 可将全部 18 个内置 `google/*` 模型统一覆写回 `@opencode/ai/providers/google`。
+
+### 决策、取舍与边界
+
+- **纯配置固定协议包并切换上游**：在 `templates/opencode.json` 中将 `providers.google` 设为 `package: "@opencode/ai/providers/google"`、`baseURL: "https://nekoapi.ai/v1beta"`、`apiKey: "sbx-cs-nekocode"`。采用纯配置覆盖而非额外插件，避免引入不必要的运行时钩子。
+- **范围限定于 `google`，不联动改动 `vti`**：用户明确指出 `vti` 渠道已失效，因此本次不修改 `plugins/adopt-catalog.ts` 或 `providers.vti`（`vti/gemini-*` 仍继承内置目录的 `package`；对应的 `scripts/verify-adopt-catalog.test.ts` 中对 `vti` Gemini `package` 的旧断言未在本任务中改动）。
+- **适用边界与重评条件**：此配置依赖宿主机沙箱代理对 `nekoapi.ai` 启用 `sbx-cs-nekocode` 凭据注入，且仅用于不支持 Gemini Interactions API 的中转网关。若后续上游支持 `/v1beta/interactions`、切回官方 Google AI Studio 端点，或 OpenCode 未来在模型级写死 `package` 导致 provider 级覆盖失效，再重新评估该配置。

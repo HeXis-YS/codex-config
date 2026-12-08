@@ -40,9 +40,10 @@
       "env": []
     },
     "google": {
+      "package": "@opencode/ai/providers/google",
       "settings": {
-        "baseURL": "https://api.openlux.ai/v1beta",
-        "apiKey": "sbx-cs-openlux"
+        "baseURL": "https://nekoapi.ai/v1beta",
+        "apiKey": "sbx-cs-nekocode"
       },
       "env": []
     },
