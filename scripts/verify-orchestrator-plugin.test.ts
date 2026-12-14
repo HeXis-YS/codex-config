@@ -89,6 +89,53 @@ test("parseTimeoutMs enforces 300s minimum and default while capping at 3600s", 
   expect(mod.parseTimeoutMs(300)).toBe(300_000)
   expect(mod.parseTimeoutMs(420)).toBe(420_000)
   expect(mod.parseTimeoutMs(9999)).toBe(3_600_000)
+
+  // Tool input summarization and progress snippet extraction for direction supervision.
+  expect(mod.summarizeToolInput({ path: "src/app.ts", limit: 100 })).toBe("path=src/app.ts")
+  expect(mod.summarizeToolInput({ pattern: "onSoftTimeout", path: "plugins/orchestrator", caseSensitive: true })).toBe(
+    "path=plugins/orchestrator, pattern=onSoftTimeout",
+  )
+  expect(mod.summarizeToolInput({ customKey: "abc" })).toBe('{"customKey":"abc"}')
+  expect(mod.summarizeToolInput({})).toBeUndefined()
+  expect(mod.summarizeToolInput("  raw streaming input  ")).toBe("raw streaming input")
+
+  const longReasoning = `${"A".repeat(700)} FINAL_DIRECTION_SIGNAL`
+  const progress = mod.extractProgressSnippets([
+    {
+      type: "assistant",
+      content: [
+        { type: "reasoning", text: "older reasoning" },
+        {
+          type: "tool",
+          id: "t1",
+          name: "read",
+          state: { status: "completed", input: { path: "README.md" } },
+        },
+        { type: "text", text: "earlier text" },
+      ],
+    },
+    {
+      type: "assistant",
+      content: [
+        { type: "reasoning", text: longReasoning },
+        {
+          type: "tool",
+          id: "t2",
+          name: "shell",
+          state: { status: "error", input: { command: "bun test" }, error: { message: "exit 1" } },
+        },
+      ],
+    },
+  ])
+  expect(progress.latestText).toBe("earlier text")
+  expect(progress.latestReasoning?.startsWith("…")).toBe(true)
+  expect(progress.latestReasoning).toContain("FINAL_DIRECTION_SIGNAL")
+  expect(progress.toolInputs.get("t1")).toBe("path=README.md")
+  expect(progress.toolInputs.get("t2")).toBe("command=bun test")
+  expect(progress.fallbackTools).toEqual([
+    { id: "t1", name: "read", status: "success", inputSummary: "path=README.md", error: undefined },
+    { id: "t2", name: "shell", status: "failed", inputSummary: "command=bun test", error: "exit 1" },
+  ])
 })
 
 test("orchestrator plugin toggles per-session prompt injection while isolating other sessions and subagents", async () => {
@@ -124,6 +171,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
       message: {
         role: "assistant"
         content: string | null
+        reasoning_content?: string
         tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[]
       }
       finish_reason: string
@@ -139,12 +187,12 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
     }
     if (!stream) return Response.json(result)
-    const delta = choice.message.tool_calls
-      ? {
-          role: "assistant",
-          tool_calls: choice.message.tool_calls.map((tc, index) => ({ index, ...tc })),
-        }
-      : { role: "assistant", content: choice.message.content ?? "" }
+    const delta: Record<string, unknown> = { role: "assistant" }
+    if (choice.message.reasoning_content) delta.reasoning_content = choice.message.reasoning_content
+    if (choice.message.content !== null) delta.content = choice.message.content
+    if (choice.message.tool_calls) {
+      delta.tool_calls = choice.message.tool_calls.map((tc, index) => ({ index, ...tc }))
+    }
     const chunk = {
       ...result,
       object: "chat.completion.chunk",
@@ -196,6 +244,31 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
         )
       }
       if (isChildSession && serialized.includes("CHILD_STUCK_GENERAL")) {
+        if (toolResults.length === 0) {
+          return respondChoice(
+            body.model,
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: "Inspecting project files before changing code",
+                reasoning_content: "Planning to scan typescript files via glob first",
+                tool_calls: [
+                  {
+                    id: "call_child_glob",
+                    type: "function",
+                    function: {
+                      name: "glob",
+                      arguments: JSON.stringify({ pattern: "**/*.ts" }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+            body.stream,
+          )
+        }
         await new Promise<void>((resolveWait) => {
           const timer = setTimeout(resolveWait, 10_000)
           request.signal.addEventListener(
@@ -793,6 +866,9 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
     writeFileSync(join(run, "stuck-parent-messages.json"), stuckMessagesText)
     expect(stuckMessagesText).toContain('check=\\"1/5\\"')
     expect(stuckMessagesText).toContain('check=\\"2/5\\"')
+    expect(stuckMessagesText).toContain("pattern=**/*.ts")
+    expect(stuckMessagesText).toContain("Inspecting project files before changing code")
+    expect(stuckMessagesText).toContain("审查 worker 的思路、假设与执行方向是否偏离目标")
     expect(stuckMessagesText).toContain("WAITING_ON_WORKER")
     expect(stuckMessagesText).toContain("not a child session of orchestrator session")
     expect(stuckMessagesText).toContain("已中止子会话")

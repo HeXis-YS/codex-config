@@ -6,8 +6,27 @@ export const MIN_TIMEOUT_SEC = 300
 export const DEFAULT_GENERAL_TIMEOUT_SEC = 300
 export const MAX_TIMEOUT_SEC = 3600
 const MAX_SOFT_TIMEOUT_WAKES = 5
-const RECENT_TOOLS_LIMIT = 6
+const RECENT_TOOLS_LIMIT = 8
 const TEXT_SNIPPET_LIMIT = 400
+const REASONING_SNIPPET_LIMIT = 600
+const TOOL_INPUT_VALUE_LIMIT = 100
+const TOOL_INPUT_FALLBACK_LIMIT = 140
+const TOOL_SUMMARY_KEYS = [
+  "path",
+  "filePath",
+  "file",
+  "pattern",
+  "query",
+  "command",
+  "cmd",
+  "url",
+  "agent",
+  "description",
+  "sessionID",
+  "id",
+  "workdir",
+  "name",
+] as const
 const WRAPPED_SUBAGENT = Symbol("orchestrator.wrappedSubagent")
 
 const SUBAGENT_INPUT_SCHEMA = {
@@ -52,8 +71,9 @@ type ToolRecord = {
   id: string
   name: string
   status: "running" | "success" | "failed"
-  startedAt: number
+  startedAt?: number
   endedAt?: number
+  inputSummary?: string
   error?: string
 }
 
@@ -84,6 +104,12 @@ function truncateText(text: string, limit: number): string {
   return `${normalized.slice(0, Math.max(0, limit - 1))}…`
 }
 
+function truncateTail(text: string, limit: number): string {
+  const normalized = text.replace(/\s+/g, " ").trim()
+  if (normalized.length <= limit) return normalized
+  return `…${normalized.slice(Math.max(0, normalized.length - Math.max(1, limit - 1)))}`
+}
+
 function formatDuration(ms: number): string {
   const sec = Math.max(0, Math.round(ms / 1000))
   if (sec < 60) return `${sec}s`
@@ -109,24 +135,96 @@ function extractErrorText(value: unknown): string | undefined {
   return undefined
 }
 
-function extractLatestSnippet(messages: readonly unknown[]): string | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i] as Record<string, unknown> | undefined
-    if (!msg || msg.type !== "assistant") continue
-    const content = msg.content
-    if (Array.isArray(content)) {
-      const texts: string[] = []
-      for (const part of content) {
-        if (!part || typeof part !== "object") continue
-        const p = part as Record<string, unknown>
-        if (p.type === "text" && typeof p.text === "string" && p.text.trim()) {
-          texts.push(p.text.trim())
-        }
-      }
-      if (texts.length > 0) return truncateText(texts.join(" "), TEXT_SNIPPET_LIMIT)
-    }
+function formatScalarValue(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    return trimmed ? truncateText(trimmed, TOOL_INPUT_VALUE_LIMIT) : undefined
+  }
+  if (typeof value === "number" || typeof value === "boolean") return String(value)
+  if (Array.isArray(value) && value.length > 0) {
+    const items = value
+      .map((item) => (typeof item === "string" || typeof item === "number" || typeof item === "boolean" ? String(item) : undefined))
+      .filter((item): item is string => Boolean(item))
+    if (items.length > 0) return truncateText(items.join(", "), TOOL_INPUT_VALUE_LIMIT)
   }
   return undefined
+}
+
+export function summarizeToolInput(input: unknown): string | undefined {
+  if (typeof input === "string") {
+    const trimmed = input.trim()
+    return trimmed ? truncateText(trimmed, TOOL_INPUT_FALLBACK_LIMIT) : undefined
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined
+  const record = input as Record<string, unknown>
+  const parts: string[] = []
+  for (const key of TOOL_SUMMARY_KEYS) {
+    if (!(key in record)) continue
+    const formatted = formatScalarValue(record[key])
+    if (!formatted) continue
+    parts.push(`${key}=${formatted}`)
+    if (parts.length >= 2) break
+  }
+  if (parts.length > 0) return parts.join(", ")
+  try {
+    const serialized = JSON.stringify(record)
+    if (!serialized || serialized === "{}") return undefined
+    return truncateText(serialized, TOOL_INPUT_FALLBACK_LIMIT)
+  } catch {
+    return undefined
+  }
+}
+
+export type ProgressSnippets = {
+  latestText?: string
+  latestReasoning?: string
+  toolInputs: Map<string, string>
+  fallbackTools: ToolRecord[]
+}
+
+export function extractProgressSnippets(messages: readonly unknown[]): ProgressSnippets {
+  const toolInputs = new Map<string, string>()
+  const allTools: ToolRecord[] = []
+  let latestText: string | undefined
+  let latestReasoning: string | undefined
+
+  for (const rawMsg of messages) {
+    const msg = rawMsg as Record<string, unknown> | undefined
+    if (!msg || msg.type !== "assistant" || !Array.isArray(msg.content)) continue
+    const texts: string[] = []
+    const reasonings: string[] = []
+
+    for (const rawPart of msg.content) {
+      if (!rawPart || typeof rawPart !== "object") continue
+      const part = rawPart as Record<string, unknown>
+      if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
+        texts.push(part.text.trim())
+      } else if (part.type === "reasoning" && typeof part.text === "string" && part.text.trim()) {
+        reasonings.push(part.text.trim())
+      } else if (part.type === "tool") {
+        const id = typeof part.id === "string" ? part.id : `tool_${allTools.length}`
+        const name = typeof part.name === "string" ? part.name : "tool"
+        const state = (part.state && typeof part.state === "object" ? part.state : {}) as Record<string, unknown>
+        const inputSummary = summarizeToolInput(state.input)
+        if (inputSummary) toolInputs.set(id, inputSummary)
+        const rawStatus = state.status
+        const status: ToolRecord["status"] =
+          rawStatus === "completed" ? "success" : rawStatus === "error" ? "failed" : "running"
+        const error = rawStatus === "error" ? extractErrorText(state.error) : undefined
+        allTools.push({ id, name, status, inputSummary, error })
+      }
+    }
+
+    if (texts.length > 0) latestText = truncateText(texts.join(" "), TEXT_SNIPPET_LIMIT)
+    if (reasonings.length > 0) latestReasoning = truncateTail(reasonings.join(" "), REASONING_SNIPPET_LIMIT)
+  }
+
+  return {
+    latestText,
+    latestReasoning,
+    toolInputs,
+    fallbackTools: allTools.slice(-RECENT_TOOLS_LIMIT),
+  }
 }
 
 function isLatestMessageIdleAfter(messages: readonly unknown[], sinceMs: number, executionSeen: boolean): boolean {
@@ -137,14 +235,23 @@ function isLatestMessageIdleAfter(messages: readonly unknown[], sinceMs: number,
   return typeof created === "number" && created >= sinceMs - 50
 }
 
-function formatRecentTools(tools: readonly ToolRecord[], now: number): string[] {
-  if (tools.length === 0) return ["- 最近工具调用：暂无"]
+function formatRecentTools(
+  tools: readonly ToolRecord[],
+  now: number,
+  toolInputs?: ReadonlyMap<string, string>,
+  fallbackTools?: readonly ToolRecord[],
+): string[] {
+  const list = tools.length > 0 ? tools : (fallbackTools ?? [])
+  if (list.length === 0) return ["- 最近工具调用：暂无"]
   return [
     "- 最近工具调用：",
-    ...tools.map((tool) => {
-      const elapsed = formatDuration((tool.endedAt ?? now) - tool.startedAt)
+    ...list.map((tool) => {
+      const timing =
+        typeof tool.startedAt === "number" ? `, ${formatDuration((tool.endedAt ?? now) - tool.startedAt)}` : ""
+      const inputSummary = tool.inputSummary ?? toolInputs?.get(tool.id)
+      const inputSuffix = inputSummary ? ` ${inputSummary}` : ""
       const errSuffix = tool.error ? ` — ${tool.error}` : ""
-      return `  - ${tool.name} [${tool.status}, ${elapsed}]${errSuffix}`
+      return `  - ${tool.name} [${tool.status}${timing}]${inputSuffix}${errSuffix}`
     }),
   ]
 }
@@ -243,18 +350,19 @@ export default Plugin.define({
       const totalElapsed = formatDuration(now - entry.startedAt)
       const idleElapsed = formatDuration(now - entry.lastActivityAt)
       const timeoutLabel = formatDuration(entry.timeoutMs)
-      const latestSnippet = extractLatestSnippet(messages)
+      const progress = extractProgressSnippets(messages)
       const finalCheck = entry.wakeCount >= MAX_SOFT_TIMEOUT_WAKES
 
       const lines = [
         `<orchestrator-timeout sessionID="${entry.childID}" description="${entry.description.replaceAll('"', "'")}" check="${entry.wakeCount}/${MAX_SOFT_TIMEOUT_WAKES}">`,
         `子代理 \`general\`（${entry.childID}，任务：${entry.description}）已达到软超时（${timeoutLabel}），当前仍在运行（未自动中止）。`,
         `- 已运行时长：${totalElapsed}；距最近活动：${idleElapsed}；已执行步数：${entry.steps}；重试次数：${entry.retries}`,
-        ...formatRecentTools(entry.recentTools, now),
-        ...(latestSnippet ? [`- 最新输出摘录：${latestSnippet}`] : []),
+        ...formatRecentTools(entry.recentTools, now, progress.toolInputs, progress.fallbackTools),
+        ...(progress.latestReasoning ? [`- 最近思考摘录：${progress.latestReasoning}`] : []),
+        ...(progress.latestText ? [`- 最新输出摘录：${progress.latestText}`] : []),
         finalCheck
-          ? "- 说明：已达本次自动软超时巡检上限，后续不再自动提醒；请明确决定继续等待、通过 `subagent` 发送跟进提示（会重置计时），或调用 `orchestrator_interrupt` 中止。"
-          : `- 下一步建议：若仍在正常推进可继续等待（约 ${timeoutLabel} 后再次巡检）；若发现跑偏或受阻，可用 \`subagent(sessionID="${entry.childID}")\` 给予提示并按需更新 \`timeoutSec\`；若确认难以完成或陷入循环，可调用 \`orchestrator_interrupt(sessionID="${entry.childID}")\` 中止后检查 \`git status\`/\`git diff\`，再拆分任务重派或由自己完成。`,
+          ? `- 说明：已达本次自动软超时巡检上限，后续不再自动提醒；请结合以上工具轨迹、思考与输出审查其思路与方向是否仍在正轨，再决定继续等待、通过 \`subagent(sessionID="${entry.childID}")\` 纠偏（会重置计时），或调用 \`orchestrator_interrupt(sessionID="${entry.childID}")\` 叫停。`
+          : `- 巡检重点：结合以上工具轨迹、思考与输出，审查 worker 的思路、假设与执行方向是否偏离目标（而非只看其是否仍在运行）。若思路与方向正确可继续等待（约 ${timeoutLabel} 后再次巡检）；一旦发现方向跑偏、方法不对或缺少关键线索，及时用 \`subagent(sessionID="${entry.childID}")\` 纠偏并按需更新 \`timeoutSec\`；若确认偏离过深、陷入循环或难以完成，调用 \`orchestrator_interrupt(sessionID="${entry.childID}")\` 叫停后检查 \`git status\`/\`git diff\`，再拆分任务重派或由自己完成。`,
         "</orchestrator-timeout>",
       ]
 
@@ -380,6 +488,16 @@ export default Plugin.define({
               entry.recentTools.push({ id, name, status: "running", startedAt: now })
               if (entry.recentTools.length > RECENT_TOOLS_LIMIT) {
                 entry.recentTools.splice(0, entry.recentTools.length - RECENT_TOOLS_LIMIT)
+              }
+              entry.lastActivityAt = now
+              break
+            }
+            case "session.tool.called": {
+              const id = typeof data?.id === "string" ? data.id : undefined
+              const inputSummary = summarizeToolInput(data?.input)
+              const record = id ? entry.recentTools.findLast((item) => item.id === id) : undefined
+              if (record && inputSummary) {
+                record.inputSummary = inputSummary
               }
               entry.lastActivityAt = now
               break
@@ -550,10 +668,10 @@ export default Plugin.define({
 
           const snapshot = stopWatch(targetID)
           const outcome = await ctx.session.interrupt({ sessionID: targetID, resume: false })
-          let latestSnippet: string | undefined
+          let progress: ProgressSnippets | undefined
           try {
             const messages = await ctx.session.context({ sessionID: targetID })
-            latestSnippet = extractLatestSnippet(messages)
+            progress = extractProgressSnippets(messages)
           } catch {
             // Keep interrupt response even if transcript read fails.
           }
@@ -567,10 +685,13 @@ export default Plugin.define({
             ...(snapshot
               ? [
                   `- 截至中止：已运行 ${formatDuration(now - snapshot.startedAt)}，步数 ${snapshot.steps}，重试 ${snapshot.retries}`,
-                  ...formatRecentTools(snapshot.recentTools, now),
+                  ...formatRecentTools(snapshot.recentTools, now, progress?.toolInputs, progress?.fallbackTools),
                 ]
-              : []),
-            ...(latestSnippet ? [`- 最新输出摘录：${latestSnippet}`] : []),
+              : progress && progress.fallbackTools.length > 0
+                ? formatRecentTools([], now, progress.toolInputs, progress.fallbackTools)
+                : []),
+            ...(progress?.latestReasoning ? [`- 最近思考摘录：${progress.latestReasoning}`] : []),
+            ...(progress?.latestText ? [`- 最新输出摘录：${progress.latestText}`] : []),
             "- 注意：中止不会回滚该子代理已写入工作区的文件改动，请检查 `git status` / `git diff` 后再决定拆分重派或亲自完成。",
           ]
           return {
