@@ -361,8 +361,8 @@ export default Plugin.define({
         ...(progress.latestReasoning ? [`- 最近思考摘录：${progress.latestReasoning}`] : []),
         ...(progress.latestText ? [`- 最新输出摘录：${progress.latestText}`] : []),
         finalCheck
-          ? `- 说明：已达本次自动软超时巡检上限，后续不再自动提醒；请结合以上工具轨迹、思考与输出审查其思路与方向是否仍在正轨，再决定继续等待、通过 \`subagent(sessionID="${entry.childID}")\` 纠偏（会重置计时），或调用 \`orchestrator_interrupt(sessionID="${entry.childID}")\` 叫停。`
-          : `- 巡检重点：结合以上工具轨迹、思考与输出，审查 worker 的思路、假设与执行方向是否偏离目标（而非只看其是否仍在运行）。若思路与方向正确可继续等待（约 ${timeoutLabel} 后再次巡检）；一旦发现方向跑偏、方法不对或缺少关键线索，及时用 \`subagent(sessionID="${entry.childID}")\` 纠偏并按需更新 \`timeoutSec\`；若确认偏离过深、陷入循环或难以完成，调用 \`orchestrator_interrupt(sessionID="${entry.childID}")\` 叫停后检查 \`git status\`/\`git diff\`，再拆分任务重派或由自己完成。`,
+          ? `- 说明：已达本次自动巡检上限，后续不再自动提醒。请结合上述工具轨迹、思考与输出评估执行方向，决定继续等待、通过 \`subagent(sessionID="${entry.childID}")\` 纠偏（将重置计时），或调用 \`orchestrator_interrupt(sessionID="${entry.childID}")\` 中止。`
+          : `- 巡检要点：结合上述工具轨迹、思考与输出，评估 worker 的思路、假设及执行路径是否符合目标。路径无误时可继续等待（约 ${timeoutLabel} 后再次巡检）；存在方向偏差、方法不当或线索缺失时，通过 \`subagent(sessionID="${entry.childID}")\` 纠偏并按需更新 \`timeoutSec\`；偏差过深、陷入循环或阻滞时，调用 \`orchestrator_interrupt(sessionID="${entry.childID}")\` 中止，核查 \`git status\`/\`git diff\` 后拆分重派或由主代理接手。`,
         "</orchestrator-timeout>",
       ]
 

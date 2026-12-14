@@ -868,7 +868,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
     expect(stuckMessagesText).toContain('check=\\"2/5\\"')
     expect(stuckMessagesText).toContain("pattern=**/*.ts")
     expect(stuckMessagesText).toContain("Inspecting project files before changing code")
-    expect(stuckMessagesText).toContain("审查 worker 的思路、假设与执行方向是否偏离目标")
+    expect(stuckMessagesText).toContain("评估 worker 的思路、假设及执行路径是否符合目标")
     expect(stuckMessagesText).toContain("WAITING_ON_WORKER")
     expect(stuckMessagesText).toContain("not a child session of orchestrator session")
     expect(stuckMessagesText).toContain("已中止子会话")
