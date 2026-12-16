@@ -259,3 +259,19 @@
 - **纯配置固定协议包并切换上游**：在 `templates/opencode.json` 中将 `providers.google` 设为 `package: "@opencode/ai/providers/google"`、`baseURL: "https://nekoapi.ai/v1beta"`、`apiKey: "sbx-cs-nekocode"`。采用纯配置覆盖而非额外插件，避免引入不必要的运行时钩子。
 - **范围限定于 `google`，不联动改动 `vti`**：用户明确指出 `vti` 渠道已失效，因此本次不修改 `plugins/adopt-catalog.ts` 或 `providers.vti`（`vti/gemini-*` 仍继承内置目录的 `package`；对应的 `scripts/verify-adopt-catalog.test.ts` 中对 `vti` Gemini `package` 的旧断言未在本任务中改动）。
 - **适用边界与重评条件**：此配置依赖宿主机沙箱代理对 `nekoapi.ai` 启用 `sbx-cs-nekocode` 凭据注入，且仅用于不支持 Gemini Interactions API 的中转网关。若后续上游支持 `/v1beta/interactions`、切回官方 Google AI Studio 端点，或 OpenCode 未来在模型级写死 `package` 导致 provider 级覆盖失效，再重新评估该配置。
+
+## `credentials.ts` 本地凭据脱敏与工具调用还原插件（2026-12-16）
+
+对应制品：[`plugins/credentials.ts`](../plugins/credentials.ts)、[`install.sh`](../install.sh)。
+
+### 事实与来源
+
+- 依赖外部代理网关（如 Docker Sandboxes MITM 代理）进行凭据注入需要可信的网关运行环境，且在 `git clone` 等大流量场景下存在延迟与吞吐成本。
+- 当威胁模型限定为“防止本地凭据意外泄露给 LLM API provider”（而非防范不可信沙箱内恶意代码通过网络直接外泄或编码绕过）时，可在 OpenCode 插件层通过 `ctx.tool.hook("execute.after")` 与 `ctx.tool.hook("execute.before")` 实现零网关延迟的双向字符串替换。
+
+### 决策、取舍与边界
+
+- **独立配置文件与静态 placeholder**：从 `$XDG_CONFIG_HOME/opencode/credentials.yaml`（默认 `~/.config/opencode/credentials.yaml`）读取 `{ value, placeholder }` 映射，不污染环境变量，并允许用户为不同平台定制保留长度或前缀特征的静态 placeholder。
+- **仅在工具执行前还原**：`execute.after` 将工具返回结果及错误中的 `value` 脱敏为 `placeholder`（按 `value` 长度降序匹配）；`execute.before` 仅在工具调用参数中将 `placeholder` 还原为 `value`（按 `placeholder` 长度降序匹配），不修改模型普通输出文本。
+- **未采纳读取拦截**：不拦截 `read`、`shell` 等读取 `credentials.yaml` 的操作。因为输出脱敏已能阻止真实凭据发往 API provider，而仅在插件层拦截读取极易被 `cat`、软链接或相对路径绕过，维护完整沙箱路径解析属于过度设计。
+- **适用边界与重评条件**：本方案假设本地 Agent 与工作区代码可信，且凭据为不易与普通文本碰撞的特定格式长串；不防范恶意脚本通过 `base64`/切片或直接 `curl` 外泄。若未来需要隔离不可信代码执行，仍应回退至进程外代理网关方案。
