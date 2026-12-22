@@ -293,7 +293,7 @@
 ### 决策、取舍与反直觉前提
 
 - **纯客观数据观测，不做阈值切分与行为指令**：用户明确要求先测试主模型在看到真实数据后的自然反应，不在缺少实证前硬编码绿/黄/红阈值或“禁止道歉/停止修改”等教条规训。因此 `<user-sanity>` 仅展示 `sanity`（0–4）、`confidence`、`emotion`、三大 `noul` 信号、`trajectory`（最近 5 轮）及 `<user-profile>`，不包含任何指令性措辞；也不手写 EMA/连击倍率等启发式公式，直接依赖 3 轮窗口下 Jev 的原生连续输出。代价是短期内无法保证主模型必然按预期调整风格，但换取了干净的实验基线与极低复杂度。
-- **用户 Profile 双向复用（同时传给 Jev 与主 Agent）**：从 `$XDG_CONFIG_HOME/opencode/user-sanity/profile.md` 按 `mtime`+`size` 热加载（上限 2000 字符），既作为 `state.user_profile` 校准 Jev 的个体基线，也随 `<user-profile>` 块提供给主 Agent。安装器仅同步 `profile.example.md` 而不覆盖用户已有的 `profile.md`。采用静态手工维护而非自动画像总结，避免引入额外模型调用与画像漂移。
+- **用户 Profile 双向复用（同时传给 Jev 与主 Agent）**：默认配置 [`plugins/user-sanity/profile.md`](../plugins/user-sanity/profile.md) 随 `install.sh` 直接安装到 `$XDG_CONFIG_HOME/opencode/user-sanity/profile.md`（与仓库其他由 `install.sh` 托管的配置一致，直接以仓库文件为真源并清理旧 `profile.example.md`），服务端按 `mtime`+`size` 热加载（上限 2000 字符），既作为 `state.user_profile` 校准 Jev 的个体基线，也随 `<user-profile>` 块提供给主 Agent。采用静态手工维护而非自动画像总结，避免引入额外模型调用与画像漂移。
 - **回合级幂等去重与子代理隔离**：仅作用于根会话（无 `parentID`）且排除维护类辅助代理；提取对话时过滤 `synthetic: true` 并剥离 `<system-update>`、`<background-result>`、`<orchestrator-timeout>` 标签，按最新人类用户消息 ID 去重并持久化到 `session.metadata.userSanity`。同回合工具循环与 `<background-result>` 唤醒复用已有快照，避免重复计费与轨迹污染；Jev 缺失凭据（`OPENROUTER_API_KEY`）、超时（默认 1500ms）或返回异常时仅记录错误并静默跳过本次注入，不阻塞主会话、也不注入过期遥测。
 - **右侧栏展示放在 `sidebar.content`**：通过插件 RPC `status` 初始化并订阅 `rpc.user-sanity.updated` 事件实时刷新，采用紧凑 4 行进度条/信号/轨迹排版，未评估会话不占空间。
 

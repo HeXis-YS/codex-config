@@ -89,7 +89,7 @@ printf 'obsolete\n' > "$home/.config/opencode/plugins/orchestrator/obsolete.ts"
 printf 'obsolete\n' > "$home/.config/opencode/plugins/deepseek-fallback/obsolete.ts"
 printf 'obsolete\n' > "$home/.config/opencode/plugins/compaction-prompt/obsolete.ts"
 printf 'obsolete\n' > "$home/.config/opencode/plugins/user-sanity/obsolete.ts"
-printf 'keep-profile\n' > "$home/.config/opencode/user-sanity/profile.md"
+printf 'obsolete-example\n' > "$home/.config/opencode/user-sanity/profile.example.md"
 printf '{"personal":true}\n' > "$home/.config/opencode/opencode.json"
 custom_ignore="$tmp/custom-ignore"
 HOME="$home" XDG_CONFIG_HOME="$home/.config" git config --global core.excludesFile "$custom_ignore"
@@ -132,8 +132,8 @@ diff -r "$root/plugins/compaction-prompt" "$target/plugins/compaction-prompt"
 for user_sanity_file in package.json rpc.ts server.ts tui.tsx; do
     cmp "$root/plugins/user-sanity/$user_sanity_file" "$target/plugins/user-sanity/$user_sanity_file"
 done
-cmp "$root/plugins/user-sanity/profile.example.md" "$target/user-sanity/profile.example.md"
-grep -qx 'keep-profile' "$target/user-sanity/profile.md"
+cmp "$root/plugins/user-sanity/profile.md" "$target/user-sanity/profile.md"
+[ ! -e "$target/user-sanity/profile.example.md" ]
 cmp "$root/templates/opencode.json" "$target/opencode.json"
 [ "$(stat -c %a "$target/opencode.json")" = 600 ]
 grep -qx keep "$home/.codex/config.toml"
@@ -174,8 +174,8 @@ diff -r "$root/plugins/compaction-prompt" "$tmp/fresh-config/opencode/plugins/co
 for user_sanity_file in package.json rpc.ts server.ts tui.tsx; do
     cmp "$root/plugins/user-sanity/$user_sanity_file" "$tmp/fresh-config/opencode/plugins/user-sanity/$user_sanity_file"
 done
-cmp "$root/plugins/user-sanity/profile.example.md" "$tmp/fresh-config/opencode/user-sanity/profile.example.md"
-[ ! -e "$tmp/fresh-config/opencode/user-sanity/profile.md" ]
+cmp "$root/plugins/user-sanity/profile.md" "$tmp/fresh-config/opencode/user-sanity/profile.md"
+[ ! -e "$tmp/fresh-config/opencode/user-sanity/profile.example.md" ]
 [ ! -e "$fresh_home/.local/bin/zg" ]
 [ ! -e "$fresh_home/.zvec-grep" ]
 for ignore_file in "$fresh_home/.gitignore_global" "$fresh_home/.gitignore_template"; do
@@ -238,7 +238,7 @@ for container in first second; do
     for user_sanity_file in package.json rpc.ts server.ts tui.tsx; do
         cmp "$root/plugins/user-sanity/$user_sanity_file" "$container_target/plugins/user-sanity/$user_sanity_file"
     done
-    cmp "$root/plugins/user-sanity/profile.example.md" "$container_target/user-sanity/profile.example.md"
+    cmp "$root/plugins/user-sanity/profile.md" "$container_target/user-sanity/profile.md"
     # Model instructions are installed locally even when shared skills are read-only.
     for model in gpt-6 claude-fable-5-2 claude-opus-5-5; do
         cmp "$root/models-md/$model.md" "$container_target/models-md/$model.md"

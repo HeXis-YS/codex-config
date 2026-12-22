@@ -71,7 +71,7 @@ if "$container"; then
         plugins/deepseek-fallback/server.ts plugins/deepseek-fallback/tui.ts \
         plugins/user-sanity/package.json plugins/user-sanity/rpc.ts \
         plugins/user-sanity/server.ts plugins/user-sanity/tui.tsx \
-        plugins/user-sanity/profile.example.md; do
+        plugins/user-sanity/profile.md; do
         [ -f "$script_dir/$plugin_file" ] || die "missing $plugin_file"
     done
 else
@@ -475,7 +475,8 @@ for user_sanity_file in package.json rpc.ts server.ts tui.tsx; do
     install -m 0644 "$script_dir/plugins/user-sanity/$user_sanity_file" "$target/plugins/user-sanity/$user_sanity_file"
 done
 mkdir -p "$target/user-sanity"
-install -m 0644 "$script_dir/plugins/user-sanity/profile.example.md" "$target/user-sanity/profile.example.md"
+rm -f -- "$target/user-sanity/profile.example.md"
+install -m 0644 "$script_dir/plugins/user-sanity/profile.md" "$target/user-sanity/profile.md"
 rm -f -- "$target/plugins/inject-model-skills.ts"
 git config --global user.email '40174982+HeXis-YS@users.noreply.github.com'
 git config --global user.name 'HeXis-YS'

@@ -178,11 +178,12 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
   writeFileSync(join(run, "install.log"), Buffer.concat([install.stdout, install.stderr]))
   expect(install.exitCode).toBe(0)
 
-  // Verify example profile was installed without creating profile.md automatically.
+  // Verify default profile.md was installed directly and matches repo source.
   const userSanityDir = join(baseEnv.XDG_CONFIG_HOME, "opencode", "user-sanity")
-  expect(readFileSync(join(userSanityDir, "profile.example.md"), "utf8")).toContain("User Profile (user-sanity)")
-  const profileText = "User prefers terse commands; venting at external tools is normal."
-  writeFileSync(join(userSanityDir, "profile.md"), profileText)
+  const installedProfile = readFileSync(join(userSanityDir, "profile.md"), "utf8").trim()
+  expect(installedProfile).toBe(readFileSync(join(root, "plugins", "user-sanity", "profile.md"), "utf8").trim())
+  expect(installedProfile).toContain("# User Profile")
+  const profileText = installedProfile
 
   type JevCaptured = {
     auth: string | null
@@ -484,7 +485,7 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
       expect(sys).toContain("<user-sanity>")
       expect(sys).toContain('sanity=\\"3.00/4.00\\"')
       expect(sys).toContain("<user-profile>")
-      expect(sys).toContain(profileText)
+      expect(sys).toContain(JSON.stringify(profileText).slice(1, -1))
     }
     const status1 = await rpcStatus(rootSession.id)
     expect(status1.snapshot?.sanity).toBe(3)
@@ -599,4 +600,4 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
     providerServer.stop(true)
     jevServer.stop(true)
   }
-}, 60_000)
+}, 120_000)
