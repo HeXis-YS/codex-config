@@ -1,0 +1,10 @@
+{
+  "name": "user-sanity",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./server.ts",
+    "./tui": "./tui.tsx",
+    "./rpc": "./rpc.ts"
+  }
+}

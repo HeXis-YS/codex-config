@@ -1,0 +1,602 @@
+// Run: bun test scripts/verify-user-sanity.test.ts
+// Uses isolated HOME/XDG directories, a standalone OpenCode V2 server, and
+// local provider + Jev stubs; never calls a real model, registry, or live config.
+import { expect, mock, test } from "bun:test"
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
+import { dirname, join, resolve } from "node:path"
+import type { UserSanitySnapshot, UserSanityStatus } from "../plugins/user-sanity/rpc"
+
+const root = resolve(import.meta.dir, "..")
+mkdirSync(join(root, ".opencode", "runs"), { recursive: true })
+const run = mkdtempSync(join(root, ".opencode", "runs", "user-sanity."))
+const binary = Bun.which("opencode")
+if (!binary) throw new Error("opencode is required")
+console.info(`Records: ${run}`)
+
+const baseEnv = {
+  ...Object.fromEntries(
+    [
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy",
+      "NODE_EXTRA_CA_CERTS",
+      "SSL_CERT_FILE",
+    ].flatMap((key) => (process.env[key] ? [[key, process.env[key]!]] : [])),
+  ),
+  PATH: `${dirname(process.execPath)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+  HOME: join(run, "home"),
+  XDG_CONFIG_HOME: join(run, "config"),
+  XDG_CACHE_HOME: join(run, "cache"),
+  XDG_DATA_HOME: join(run, "data"),
+  XDG_STATE_HOME: join(run, "state"),
+  SANDBOX_ID: process.env.SANDBOX_ID ?? "verify-user-sanity",
+  TERM: "xterm",
+  OPENCODE_LOG_LEVEL: "DEBUG",
+  OPENCODE_DISABLE_AUTOUPDATE: "1",
+  NODE_USE_ENV_PROXY: "1",
+}
+
+const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: root }).stdout.toString()
+writeFileSync(join(run, "workspace.patch"), git("diff"))
+writeFileSync(
+  join(run, "conditions.json"),
+  JSON.stringify(
+    {
+      entry: "bun test scripts/verify-user-sanity.test.ts",
+      time: new Date().toISOString(),
+      head: git("rev-parse", "HEAD").trim(),
+      bun: Bun.version,
+      opencode: Bun.spawnSync([binary, "--version"]).stdout.toString().trim(),
+      env: baseEnv,
+    },
+    null,
+    2,
+  ),
+)
+
+async function pickFreePort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const srv = createServer()
+    srv.on("error", reject)
+    srv.listen(0, "127.0.0.1", () => {
+      const address = srv.address()
+      const port = typeof address === "object" && address ? address.port : 0
+      srv.close((err) => (err ? reject(err) : resolvePort(port)))
+    })
+  })
+}
+
+test("pure helpers extract sliding window, cache profile by mtime, parse Jev, and format pure telemetry", async () => {
+  mock.module("@opencode/plugin", () => ({
+    Plugin: { define: <T>(def: T) => def },
+  }))
+  const mod = await import("../plugins/user-sanity/server")
+
+  // 1. Imports stay zero external npm dependencies.
+  const serverSource = readFileSync(join(root, "plugins", "user-sanity", "server.ts"), "utf8")
+  const serverImports = new Bun.Transpiler({ loader: "ts", target: "bun" })
+    .scan(serverSource)
+    .imports.map((i) => i.path)
+  expect(serverImports).toEqual(["node:fs", "node:os", "node:path", "@opencode/plugin", "./rpc"])
+
+  const tuiSource = readFileSync(join(root, "plugins", "user-sanity", "tui.tsx"), "utf8")
+  const tuiImports = new Bun.Transpiler({ loader: "tsx", target: "bun" })
+    .scan(tuiSource)
+    .imports.map((i) => i.path)
+  expect(tuiImports).toEqual(["solid-js", "@opencode/plugin/tui", "./rpc"])
+
+  // 2. extractRecentTurns filters synthetic/harness tags and keeps human text after <system-update>.
+  const extracted = mod.extractRecentTurns([
+    { type: "user", id: "u1", content: [{ type: "text", text: "Turn 1 instruction" }] },
+    { type: "assistant", id: "a1", content: [{ type: "text", text: "Turn 1 reply" }] },
+    {
+      type: "user",
+      id: "u_synth",
+      synthetic: true,
+      content: [{ type: "text", text: "synthetic should be skipped" }],
+    },
+    {
+      type: "user",
+      id: "u_bg",
+      content: [{ type: "text", text: '<background-result kind="subagent">done</background-result>' }],
+    },
+    {
+      type: "user",
+      id: "u2",
+      content: [{ type: "text", text: "<system-update>date changed</system-update>\n不要改 docker-compose.yml" }],
+    },
+  ])
+  expect(extracted.latestUser).toEqual({ id: "u2", text: "不要改 docker-compose.yml" })
+  expect(extracted.recentConversation).toEqual([
+    { role: "user", text: "Turn 1 instruction" },
+    { role: "assistant", text: "Turn 1 reply" },
+  ])
+
+  // 3. loadUserProfile caches by mtime and hot-reloads on edit.
+  mod.resetProfileCache()
+  const profilePath = join(run, "profile-unit.md")
+  expect(mod.loadUserProfile(profilePath)).toBeUndefined()
+  writeFileSync(profilePath, "baseline v1")
+  expect(mod.loadUserProfile(profilePath)).toBe("baseline v1")
+  writeFileSync(profilePath, "baseline v2 updated")
+  const future = new Date(Date.now() + 2000)
+  utimesSync(profilePath, future, future)
+  expect(mod.loadUserProfile(profilePath)).toBe("baseline v2 updated")
+
+  // 4. buildJevPayload includes user_profile and Rubric v2 questions.
+  const payload = mod.buildJevPayload({
+    recentConversation: extracted.recentConversation,
+    currentUserMessage: extracted.latestUser!.text,
+    userProfile: "baseline v2 updated",
+  })
+  expect(payload.model).toBe(mod.DEFAULT_JEV_MODEL)
+  expect((payload.state as Record<string, unknown>).user_profile).toBe("baseline v2 updated")
+
+  // 5. parseJevResponse caps trajectory to 5 entries and formatSanityContext emits pure telemetry + profile.
+  const snap = mod.parseJevResponse(
+    {
+      answers: {
+        sanity: { score: 1.39, confidence: 0.68 },
+        emotion: { choice: "frustrated", confidence: 0.98 },
+        correcting: { noul: 0.98 },
+        doubtful: { noul: 0.85 },
+        sarcastic: { noul: 0.12 },
+      },
+    },
+    {
+      sessionID: "ses_1",
+      lastMessageID: "u2",
+      previousTrajectory: [3.0, 2.8, 2.5, 2.1, 1.8],
+      profileLoaded: true,
+      now: 1700000000000,
+    },
+  )
+  expect(snap).not.toBeNull()
+  expect(snap!.trajectory).toEqual([2.8, 2.5, 2.1, 1.8, 1.39])
+
+  const xml = mod.formatSanityContext(snap!, "baseline v2 updated")
+  expect(xml).toContain("<user-sanity>")
+  expect(xml).toContain('sanity="1.39/4.00" confidence="0.68" emotion="frustrated (0.98)"')
+  expect(xml).toContain('correcting="0.98" doubtful="0.85" sarcastic="0.12"')
+  expect(xml).toContain("<trajectory>2.80 -> 2.50 -> 2.10 -> 1.80 -> 1.39</trajectory>")
+  expect(xml).toContain("<user-profile>\nbaseline v2 updated\n  </user-profile>")
+  // Pure telemetry: no directive instructions.
+  expect(xml).not.toContain("必须")
+  expect(xml).not.toContain("禁止")
+
+  const xmlNoProfile = mod.formatSanityContext(snap!, undefined)
+  expect(xmlNoProfile).not.toContain("<user-profile>")
+})
+
+test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, isolates subagents, and updates TUI sidebar", async () => {
+  mkdirSync(baseEnv.HOME, { recursive: true })
+  const install = Bun.spawnSync(["bash", join(root, "install.sh")], { cwd: root, env: baseEnv })
+  writeFileSync(join(run, "install.log"), Buffer.concat([install.stdout, install.stderr]))
+  expect(install.exitCode).toBe(0)
+
+  // Verify example profile was installed without creating profile.md automatically.
+  const userSanityDir = join(baseEnv.XDG_CONFIG_HOME, "opencode", "user-sanity")
+  expect(readFileSync(join(userSanityDir, "profile.example.md"), "utf8")).toContain("User Profile (user-sanity)")
+  const profileText = "User prefers terse commands; venting at external tools is normal."
+  writeFileSync(join(userSanityDir, "profile.md"), profileText)
+
+  type JevCaptured = {
+    auth: string | null
+    body: {
+      model: string
+      state: {
+        recent_conversation?: Array<{ role: string; text: string }>
+        current_user_message?: string
+        user_profile?: string
+      }
+      questions: Record<string, unknown>
+    }
+  }
+  const jevCalls: JevCaptured[] = []
+  let failNextJev = false
+
+  const jevServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (new URL(request.url).pathname !== "/api/alpha/decisions") {
+        return new Response("not found", { status: 404 })
+      }
+      const body = (await request.json()) as JevCaptured["body"]
+      jevCalls.push({ auth: request.headers.get("authorization"), body })
+      writeFileSync(join(run, "jev-requests.json"), JSON.stringify(jevCalls, null, 2))
+
+      if (failNextJev) {
+        failNextJev = false
+        return new Response("upstream error", { status: 500 })
+      }
+
+      const msg = body.state.current_user_message ?? ""
+      if (msg.includes("不要改")) {
+        return Response.json({
+          model: body.model,
+          answers: {
+            sanity: { score: 2.05, confidence: 0.95 },
+            emotion: { choice: "frustrated", confidence: 0.87 },
+            correcting: { noul: 0.98 },
+            doubtful: { noul: 0.67 },
+            sarcastic: { noul: 0.17 },
+          },
+        })
+      }
+      return Response.json({
+        model: body.model,
+        answers: {
+          sanity: { score: 3.0, confidence: 1.0 },
+          emotion: { choice: "calm", confidence: 1.0 },
+          correcting: { noul: 0.05 },
+          doubtful: { noul: 0.05 },
+          sarcastic: { noul: 0.02 },
+        },
+      })
+    },
+  })
+
+  type ChatCaptured = {
+    model: string
+    messages: { role: string; content: unknown }[]
+  }
+  const chatCalls: ChatCaptured[] = []
+
+  const respondChoice = (
+    model: string,
+    choice: {
+      index: number
+      message: {
+        role: "assistant"
+        content: string | null
+        tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[]
+      }
+      finish_reason: string
+    },
+    stream?: boolean,
+  ) => {
+    const result = {
+      id: "verify-user-sanity",
+      object: "chat.completion",
+      created: 0,
+      model,
+      choices: [choice],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    }
+    if (!stream) return Response.json(result)
+    const delta: Record<string, unknown> = { role: "assistant" }
+    if (choice.message.content !== null) delta.content = choice.message.content
+    if (choice.message.tool_calls) {
+      delta.tool_calls = choice.message.tool_calls.map((tc, index) => ({ index, ...tc }))
+    }
+    const chunk = {
+      ...result,
+      object: "chat.completion.chunk",
+      choices: [{ index: 0, delta, finish_reason: null }],
+    }
+    const finish = { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: choice.finish_reason }] }
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify(finish)}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    })
+  }
+
+  const providerServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (!new URL(request.url).pathname.endsWith("/chat/completions")) {
+        return new Response("not found", { status: 404 })
+      }
+      const body = (await request.json()) as ChatCaptured & { stream?: boolean }
+      chatCalls.push({ model: body.model, messages: body.messages })
+      writeFileSync(join(run, "chat-requests.json"), JSON.stringify(chatCalls, null, 2))
+
+      if (body.model === "title-model") {
+        return respondChoice(
+          body.model,
+          { index: 0, message: { role: "assistant", content: "Title" }, finish_reason: "stop" },
+          body.stream,
+        )
+      }
+
+      const serialized = JSON.stringify(body.messages)
+      const toolResults = body.messages.filter((m) => m.role === "tool")
+
+      // Trigger one tool call on Turn 1 to verify Jev is NOT called twice within the same user turn.
+      if (serialized.includes("TURN1_WITH_TOOL") && toolResults.length === 0) {
+        return respondChoice(
+          body.model,
+          {
+            index: 0,
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: "call_glob_1",
+                  type: "function",
+                  function: { name: "glob", arguments: JSON.stringify({ pattern: "*" }) },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+          body.stream,
+        )
+      }
+
+      return respondChoice(
+        body.model,
+        { index: 0, message: { role: "assistant", content: "ACK" }, finish_reason: "stop" },
+        body.stream,
+      )
+    },
+  })
+
+  const project = join(run, "project")
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, "sample.txt"), "hello")
+
+  const configPath = join(baseEnv.XDG_CONFIG_HOME, "opencode", "opencode.json")
+  const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>
+  config.agents = {
+    ...(config.agents as Record<string, unknown>),
+    title: { model: "mock/title-model" },
+    compaction: { model: "mock/title-model" },
+    summary: { model: "mock/title-model" },
+  }
+  config.providers = {
+    mock: {
+      name: "Mock",
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: { baseURL: `${providerServer.url}v1`, apiKey: "test-key" },
+      env: [],
+      models: {
+        "main-model": {
+          name: "Main Model",
+          limit: { context: 200000, output: 8192 },
+          capabilities: { toolcall: true },
+        },
+        "title-model": {
+          name: "Title Model",
+          limit: { context: 32000, output: 1024 },
+        },
+      },
+    },
+  }
+  writeFileSync(configPath, JSON.stringify(config, null, 2))
+
+  const serverEnv = {
+    ...baseEnv,
+    OPENROUTER_API_KEY: "test-openrouter-key",
+    USER_SANITY_ENDPOINT: `${jevServer.url}api/alpha/decisions`,
+  }
+
+  const port = await pickFreePort()
+  const baseUrl = `http://127.0.0.1:${port}`
+  const serverProc = Bun.spawn([binary, "serve", "--hostname", "127.0.0.1", "--port", String(port)], {
+    cwd: project,
+    env: serverEnv,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const serverStderr = new Response(serverProc.stderr).text()
+  const stdoutLines: string[] = []
+  let password = ""
+  const reader = serverProc.stdout.getReader()
+  const decoder = new TextDecoder()
+  let buffered = ""
+  while (!password) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffered += decoder.decode(value, { stream: true })
+    const lines = buffered.split("\n")
+    buffered = lines.pop() ?? ""
+    for (const line of lines) {
+      stdoutLines.push(line)
+      const match = line.match(/^server password (\S+)$/)
+      if (match) password = match[1]!
+    }
+  }
+  const restStdout = (async () => {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      stdoutLines.push(decoder.decode(value, { stream: true }))
+    }
+    return stdoutLines.join("\n")
+  })()
+
+  try {
+    expect(password.length, `Missing server password; see ${run}`).toBeGreaterThan(0)
+    const authHeader = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
+
+    const api = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+      const headers: Record<string, string> = { authorization: authHeader }
+      if (body !== undefined) headers["content-type"] = "application/json"
+      const res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      })
+      const text = await res.text()
+      if (!res.ok) throw new Error(`${method} ${path} failed (${res.status}): ${text}`)
+      return (text ? JSON.parse(text) : undefined) as T
+    }
+
+    const rpcStatus = async (sessionID: string) => {
+      const res = await api<{ output: UserSanityStatus }>(
+        "POST",
+        `/api/rpc/user-sanity/status?location[directory]=${encodeURIComponent(project)}`,
+        { input: { sessionID } },
+      )
+      return res.output
+    }
+
+    const createSession = async (body: Record<string, unknown>) =>
+      (await api<{ data: { id: string } }>("POST", "/api/session", body)).data
+
+    const runTurn = async (sessionID: string, text: string) => {
+      const start = chatCalls.length
+      await api("POST", `/api/session/${encodeURIComponent(sessionID)}/prompt`, { text })
+      await api("POST", `/api/experimental/session/${encodeURIComponent(sessionID)}/wait`)
+      const turns = chatCalls.slice(start).filter((c) => c.model === "main-model")
+      expect(turns.length).toBeGreaterThan(0)
+      return turns.map((c) =>
+        JSON.stringify(c.messages.filter((m) => m.role === "system" || m.role === "developer")),
+      )
+    }
+
+    // Wait for user-sanity plugin to be active with both server and tui features.
+    await api("GET", "/api/info")
+    type PluginList = {
+      data: { id: string; features: Record<string, boolean>; state: { status: string; error?: unknown } }[]
+    }
+    let userSanityPlugin: PluginList["data"][number] | undefined
+    for (let i = 0; i < 100; i++) {
+      const plugins = await api<PluginList>("GET", `/api/plugin?location[directory]=${encodeURIComponent(project)}`)
+      writeFileSync(join(run, "plugins.json"), JSON.stringify(plugins, null, 2))
+      userSanityPlugin = plugins.data.find((item) => item.id === "user-sanity")
+      if (userSanityPlugin && userSanityPlugin.state.status !== "loading") break
+      await Bun.sleep(100)
+    }
+    expect(userSanityPlugin, `user-sanity plugin not discovered; see ${run}/plugins.json`).toBeDefined()
+    expect(userSanityPlugin?.state.status).toBe("active")
+    expect(userSanityPlugin?.features).toMatchObject({ server: true, tui: true })
+
+    // 1. Turn 1 with a tool call: 2 model steps in the same turn, but only 1 Jev call.
+    const rootSession = await createSession({
+      location: { directory: project },
+      model: { providerID: "mock", id: "main-model" },
+    })
+    const turn1Systems = await runTurn(rootSession.id, "TURN1_WITH_TOOL 请帮我看下目录")
+    expect(turn1Systems.length).toBe(2)
+    expect(jevCalls.length).toBe(1)
+    expect(jevCalls[0]!.auth).toBe("Bearer test-openrouter-key")
+    expect(jevCalls[0]!.body.state.user_profile).toBe(profileText)
+    expect(jevCalls[0]!.body.state.current_user_message).toContain("TURN1_WITH_TOOL")
+    for (const sys of turn1Systems) {
+      expect(sys).toContain("<user-sanity>")
+      expect(sys).toContain('sanity=\\"3.00/4.00\\"')
+      expect(sys).toContain("<user-profile>")
+      expect(sys).toContain(profileText)
+    }
+    const status1 = await rpcStatus(rootSession.id)
+    expect(status1.snapshot?.sanity).toBe(3)
+    expect(status1.snapshot?.trajectory).toEqual([3])
+    expect(status1.snapshot?.profileLoaded).toBe(true)
+
+    // 2. Turn 2: sliding window includes Turn 1, trajectory appends [3, 2.05].
+    const turn2Systems = await runTurn(rootSession.id, "不要改 docker-compose.yml，只改 config.yaml")
+    expect(jevCalls.length).toBe(2)
+    expect(jevCalls[1]!.body.state.recent_conversation?.length).toBeGreaterThanOrEqual(2)
+    expect(turn2Systems[0]).toContain('sanity=\\"2.05/4.00\\"')
+    expect(turn2Systems[0]).toContain("<trajectory>3.00 -> 2.05</trajectory>")
+    const status2 = await rpcStatus(rootSession.id)
+    expect(status2.snapshot?.sanity).toBe(2.05)
+    expect(status2.snapshot?.emotion).toBe("frustrated")
+    expect(status2.snapshot?.trajectory).toEqual([3, 2.05])
+
+    // 3. Child subagent session: Jev is NOT called and <user-sanity> is NOT injected.
+    const childSession = await createSession({
+      location: { directory: project },
+      parentID: rootSession.id,
+      model: { providerID: "mock", id: "main-model" },
+    })
+    const childSystems = await runTurn(childSession.id, "subagent task")
+    // Child completion wakes parent with <background-result>; wait for parent to settle and verify no extra Jev call.
+    await api("POST", `/api/experimental/session/${encodeURIComponent(rootSession.id)}/wait`)
+    expect(jevCalls.length).toBe(2)
+    expect(childSystems[0]).not.toContain("<user-sanity>")
+
+    // 4. Fail-safe: when Jev returns HTTP 500, turn still succeeds and does not inject stale telemetry.
+    failNextJev = true
+    const turn3Systems = await runTurn(rootSession.id, "Third turn during Jev outage")
+    expect(jevCalls.length).toBe(3)
+    expect(turn3Systems.at(-1)).not.toContain("<user-sanity>")
+
+    // 5. TUI sidebar slot formatting and RPC event wiring.
+    const solidMock = {
+      createSignal: <T>(initial: T) => {
+        let value = initial
+        const get = () => value
+        const set = (next: T | ((prev: T) => T)) => {
+          value = typeof next === "function" ? (next as (prev: T) => T)(value) : next
+          return value
+        }
+        return [get, set] as const
+      },
+      createEffect: (fn: () => void) => fn(),
+      Show: (props: { when: unknown; children: unknown }) => props.when,
+    }
+    mock.module("react/jsx-dev-runtime", () => ({
+      jsxDEV: (type: unknown, props: Record<string, unknown>) => ({ type, props }),
+      Fragment: Symbol("Fragment"),
+    }))
+    mock.module("solid-js", () => solidMock)
+    mock.module("@opencode/plugin/tui", () => ({
+      Plugin: { define: <T>(def: T) => def },
+    }))
+    const tuiMod = await import("../plugins/user-sanity/tui.tsx")
+    const display = tuiMod.formatSidebarDisplay(status2.snapshot as UserSanitySnapshot)
+    expect(display.header).toBe("User Sanity (profile)")
+    expect(display.meterLine).toBe("█████░░░░░ 2.05/4.00 ↓ (95%)")
+    expect(display.signalsLine).toBe("frustrated 87% · corr 98% · doubt 67% · sarc 17%")
+    expect(display.trajectoryLine).toBe("3.0 → 2.0")
+
+    let registeredSlot: { append?: string; render?: (arg: { sessionID: string }) => unknown } | undefined
+    let listener: ((ev: { details: { type: string; location?: { directory: string }; data: unknown } }) => void) | undefined
+    const invalidated: string[] = []
+    const cleanup = tuiMod.default.setup({
+      location: { directory: project },
+      theme: { text: { strong: "#fff", base: "#ddd", muted: "#888" } },
+      ui: {
+        slot: (opts: { append?: string; render?: (arg: { sessionID: string }) => unknown }) => {
+          registeredSlot = opts
+          return () => {}
+        },
+      },
+      data: {
+        location: { default: () => ({ directory: project }) },
+        listen: (fn: typeof listener) => {
+          listener = fn
+          return () => {}
+        },
+        session: {
+          root: (id: string) => id,
+          get: () => undefined,
+          invalidate: (id: string) => invalidated.push(id),
+        },
+      },
+      client: {
+        rpc: () => ({
+          status: (input: { sessionID: string }) => rpcStatus(input.sessionID),
+        }),
+      },
+    } as never)
+
+    expect(registeredSlot?.append).toBe("sidebar.content")
+    expect(listener).toBeDefined()
+    listener!({
+      details: {
+        type: "rpc.user-sanity.updated",
+        location: { directory: project },
+        data: status2,
+      },
+    })
+    expect(invalidated).toEqual([rootSession.id])
+    if (typeof cleanup === "function") cleanup()
+  } finally {
+    serverProc.kill()
+    await serverProc.exited
+    writeFileSync(join(run, "server.stdout.log"), await restStdout)
+    writeFileSync(join(run, "server.stderr.log"), await serverStderr)
+    providerServer.stop(true)
+    jevServer.stop(true)
+  }
+}, 60_000)

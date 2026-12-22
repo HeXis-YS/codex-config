@@ -275,3 +275,29 @@
 - **仅在工具执行前还原**：`execute.after` 将工具返回结果及错误中的 `value` 脱敏为 `placeholder`（按 `value` 长度降序匹配）；`execute.before` 仅在工具调用参数中将 `placeholder` 还原为 `value`（按 `placeholder` 长度降序匹配），不修改模型普通输出文本。
 - **未采纳读取拦截**：不拦截 `read`、`shell` 等读取 `credentials.yaml` 的操作。因为输出脱敏已能阻止真实凭据发往 API provider，而仅在插件层拦截读取极易被 `cat`、软链接或相对路径绕过，维护完整沙箱路径解析属于过度设计。
 - **适用边界与重评条件**：本方案假设本地 Agent 与工作区代码可信，且凭据为不易与普通文本碰撞的特定格式长串；不防范恶意脚本通过 `base64`/切片或直接 `curl` 外泄。若未来需要隔离不可信代码执行，仍应回退至进程外代理网关方案。
+
+## `user-sanity` 用户理智度与情绪观测插件（2026-12-22）
+
+对应制品：[`plugins/user-sanity/`](../plugins/user-sanity/)、[`install.sh`](../install.sh)、[`README.md`](../README.md)、[`scripts/verify-user-sanity.test.ts`](../scripts/verify-user-sanity.test.ts) 与 [`scripts/verify-opencode-install.sh`](../scripts/verify-opencode-install.sh)。
+
+### 事实与来源
+
+1. **OpenRouter Jev 实测（2026-12-15，模型 `typesafe/jev-1.14` / `typesafe/jev-1.14-20261014`，端点 `POST https://openrouter.ai/api/alpha/decisions`）**：
+   - 在单次请求并行捆绑 5 个问题（`score`、`choice` 及 3 个 `noul`）的实测中，建连后顺序往返延迟为 **84–192 ms**（中位数 ~123–138 ms），单次消耗 ~839–1171 input tokens（output 免费），成本约 **$0.000035–$0.000048/轮**。
+   - **反讽拉偏与 Rubric 校准**：首版量表在中文反讽用例（“太棒了，连编译都过不了的修复，真有你的”）上出现双峰分布（`score=2.04, conf=0.12`，字面表扬吸走 22% 概率至顶档）；修订为 Rubric v2（明确要求按上下文与 `user_profile` 判断用户对助手的真实底层耐心、忽略字面反讽及仅针对外部工具/库的抱怨）后，同用例收敛为 `sanity=1.18 (conf=0.85)`，同时对照组“骂上游库而非助手”保持 `2.76 (calm 0.96)`、“理性客观纠错”保持 `2.90 (calm 0.67, correcting=0.98)`、“正常极简指令”保持 `2.99 (calm 0.99)`。
+   - **单轮 vs 3 轮滑动窗口对照**：在 5 轮连续违背约束的剧本中，仅传上一轮（1-Turn）在 Turn 2–3 失忆并将重复违背约束误判为普通冷静纠错（`3.00 → 2.74 → 2.96 → 1.71 → 1.63`）；传入最近 3 轮滑动窗口（最多 6 条历史消息）仅增 ~150 input tokens 且无延迟劣化，直接产出近乎单调下降的轨迹 **`3.00 → 2.05 → 2.09 → 1.39 → 1.16`**。
+2. **OpenCode V2 插件运行机制（核对日期：2026-12-22，[Server](https://opencode.ai/docs/build/plugins/server) / [TUI](https://opencode.ai/docs/build/plugins/cli)）**：
+   - `session.hook("context")` 的 `event.messages` 直接携带当前请求的归一化消息列表；同一用户回合内的多次工具调用以及后台 `subagent` 完成后的 `<background-result>` 唤醒都会再次触发 `context` hook。
+   - TUI 插件原生提供 `sidebar.content` 插槽（`context.ui.slot({ append: "sidebar.content", render: ({ sessionID }) => ... })`），可随会话切换响应式渲染右侧状态栏。
+
+### 决策、取舍与反直觉前提
+
+- **纯客观数据观测，不做阈值切分与行为指令**：用户明确要求先测试主模型在看到真实数据后的自然反应，不在缺少实证前硬编码绿/黄/红阈值或“禁止道歉/停止修改”等教条规训。因此 `<user-sanity>` 仅展示 `sanity`（0–4）、`confidence`、`emotion`、三大 `noul` 信号、`trajectory`（最近 5 轮）及 `<user-profile>`，不包含任何指令性措辞；也不手写 EMA/连击倍率等启发式公式，直接依赖 3 轮窗口下 Jev 的原生连续输出。代价是短期内无法保证主模型必然按预期调整风格，但换取了干净的实验基线与极低复杂度。
+- **用户 Profile 双向复用（同时传给 Jev 与主 Agent）**：从 `$XDG_CONFIG_HOME/opencode/user-sanity/profile.md` 按 `mtime`+`size` 热加载（上限 2000 字符），既作为 `state.user_profile` 校准 Jev 的个体基线，也随 `<user-profile>` 块提供给主 Agent。安装器仅同步 `profile.example.md` 而不覆盖用户已有的 `profile.md`。采用静态手工维护而非自动画像总结，避免引入额外模型调用与画像漂移。
+- **回合级幂等去重与子代理隔离**：仅作用于根会话（无 `parentID`）且排除维护类辅助代理；提取对话时过滤 `synthetic: true` 并剥离 `<system-update>`、`<background-result>`、`<orchestrator-timeout>` 标签，按最新人类用户消息 ID 去重并持久化到 `session.metadata.userSanity`。同回合工具循环与 `<background-result>` 唤醒复用已有快照，避免重复计费与轨迹污染；Jev 缺失凭据（`OPENROUTER_API_KEY`）、超时（默认 1500ms）或返回异常时仅记录错误并静默跳过本次注入，不阻塞主会话、也不注入过期遥测。
+- **右侧栏展示放在 `sidebar.content`**：通过插件 RPC `status` 初始化并订阅 `rpc.user-sanity.updated` 事件实时刷新，采用紧凑 4 行进度条/信号/轨迹排版，未评估会话不占空间。
+
+### 复核与验证边界
+
+- **已验证项**：`bun test scripts/verify-user-sanity.test.ts` 验证纯函数（窗口提取、harness 标签剥离、profile 热加载、Rubric v2 载荷与纯遥测 XML、侧边栏格式化、零外部 npm 依赖扫描），以及隔离 `opencode serve` + 本地 stub 下的 OpenRouter Jev 调用、同回合工具循环与 `<background-result>` 去重、多轮轨迹累积、子代理隔离、HTTP 500 静默降级与 TUI `sidebar.content` RPC 事件接入；另在真实 OpenRouter `typesafe/jev-1.14` 上完成了 9 项基线用例与 Part B/C 对照实测。
+- **未验证项与重评条件**：**未**在真实终端 TUI 进程中目视验证 OpenTUI 渲染布局，也**未**在真实长对话中统计主模型看到 `<user-sanity>` 后的行为变化。若后续真实使用中发现：（1）主模型无视纯数据块、确实需要轻量提示词引导；（2）OpenTUI 侧边栏排版在小屏下需要调整；或（3）需要支持 `OPENROUTER_API_KEY` 以外的凭据来源，再基于真实对话观察迭代。

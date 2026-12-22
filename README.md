@@ -32,6 +32,7 @@
 - [deepseek-fallback 插件](plugins/deepseek-fallback/)：当会话请求 `opencode/deepseek-v4.1-flash-free` 返回免费额度不足或限流（如 `provider.free-limit`、`QuotaExceeded`、`RateLimit`、HTTP `402`/`429`）时，在当前请求的重试阶段原位切换到 `openrouter/deepseek/deepseek-v4.1-flash-1017`，并在 TUI 弹出携带上游错误信息与重置时间提示的 Toast；不影响其他模型、辅助摘要请求或普通 5xx 重试。
 - [compaction-prompt 插件](plugins/compaction-prompt/)：通过 `http.request` 钩子仅在 `kind === "compaction"` 请求中按首次压缩与更新压缩分别替换 OpenCode 内置压缩提示词，保留已核实证据、修改与验证记录及已排除路径，同时兼容 OpenCode 的二级标题校验并跳过模板重试 `NUDGE`；提示词正文拆分为 [`first.md`](plugins/compaction-prompt/first.md)、[`update.md`](plugins/compaction-prompt/update.md) 与 [`shared.md`](plugins/compaction-prompt/shared.md)，每次压缩按需读取，方便直接调整。
 - [models-md 插件](plugins/models-md.ts)：零外部依赖的本地 V2 服务端插件，仅在主循环模型请求前按 `models-md/config.yaml` 中的 `*` 模式映射并注入 Markdown 正文；默认映射 `gpt-6`、`claude-fable-5-2`、`claude-opus-5-5` 及其连字符后缀变体，`gpt-6.1-sol` 不匹配。插件每次请求重新读取映射和命中文件，修改后无需重启 OpenCode；这些约束不能通过技能工具显式调用。
+- [user-sanity 插件](plugins/user-sanity/)：通过 OpenRouter Decisions API（`typesafe/jev-1.14`）在主会话每条新用户消息上结合最近 3 轮对话窗口与可选用户画像（`$XDG_CONFIG_HOME/opencode/user-sanity/profile.md`，安装器另复制示例模板 `profile.example.md` 且不覆盖已有 `profile.md`）评估连续理智分（0–4）、主情绪与 `correcting`/`doubtful`/`sarcastic` 概率；结果按消息 ID 回合内幂等缓存并仅以纯客观 `<user-sanity>` 数据块（含 `<user-profile>`，不含阈值或指令）注入主会话上下文，同时通过 RPC 同步到 TUI 右侧 `sidebar.content` 实时显示；需要 `OPENROUTER_API_KEY`，缺失或接口异常时静默跳过，不作用于子代理会话。
 - [备份脚本](backup.sh)：备份和恢复 OpenCode 用户数据与状态，用于容器间迁移。
 
 ## 备份与迁移
@@ -63,3 +64,5 @@ DeepSeek 免费额度回退插件用 `bun test scripts/verify-deepseek-fallback.
 聚合渠道目录继承插件用 `bun test scripts/verify-adopt-catalog.test.ts`（需要 Bun 和 OpenCode V2）。它在隔离服务端与本地多协议替身下验证 `vti` 跨厂商目录继承、`cap-context` 上限联动、配置覆盖优先级及实际请求路由；输出保存在 `.opencode/runs/adopt-catalog.*/`，不调用真实模型或外部包源。
 
 压缩提示词插件用 `bun test scripts/verify-compaction-prompt.test.ts`（需要 Bun 和 OpenCode V2）。它包含多协议载荷纯函数单测，并在隔离服务端与本地模型替身下验证 `compaction.background` / `tool_output.max_bytes` 配置、首次压缩与二次更新压缩提示词替换、`NUDGE` 重试保护及非压缩请求隔离；输出保存在 `.opencode/runs/compaction-prompt.*/`，不调用真实模型或外部包源。
+
+用户理智度仪表插件用 `bun test scripts/verify-user-sanity.test.ts`（需要 Bun 和 OpenCode V2）。它包含滑动窗口提取、用户画像 mtime 热加载、Jev 响应解析、纯遥测 XML 与侧边栏格式化单测，并在隔离服务端与本地模型/Jev 替身下验证 OpenRouter Jev 评估、同回合工具循环与 `<background-result>` 去重、多轮轨迹累积、子代理隔离、Jev 故障静默降级及 TUI `sidebar.content` RPC 事件接入；输出保存在 `.opencode/runs/user-sanity.*/`，不调用真实模型或外部包源。
