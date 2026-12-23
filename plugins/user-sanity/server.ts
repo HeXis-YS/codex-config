@@ -80,7 +80,8 @@ export type ConversationEntry = {
 
 export type ExtractedConversation = {
   recentConversation: ConversationEntry[]
-  latestUser: { id: string; text: string } | null
+  latestUser: { id: string; text: string; messageIndex: number } | null
+  userKeys: Array<{ messageIndex: number; id: string }>
 }
 
 type ProfileCache = {
@@ -145,6 +146,7 @@ function stripHarnessTags(text: string): string {
     .replace(/<system-update>[\s\S]*?<\/system-update>/g, "")
     .replace(/<background-result\b[^>]*>[\s\S]*?<\/background-result>/g, "")
     .replace(/<orchestrator-timeout\b[^>]*>[\s\S]*?<\/orchestrator-timeout>/g, "")
+    .replace(/<user-sanity>[\s\S]*?<\/user-sanity>/g, "")
     .trim()
 }
 
@@ -177,9 +179,12 @@ function simpleHash(input: string): string {
 }
 
 export function extractRecentTurns(messages: readonly unknown[]): ExtractedConversation {
-  const entries: Array<ConversationEntry & { id?: string }> = []
+  const entries: Array<ConversationEntry & { id?: string; messageIndex: number }> = []
+  const userKeys: Array<{ messageIndex: number; id: string }> = []
+  let userTurnOrdinal = 0
 
-  for (const raw of messages) {
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
+    const raw = messages[messageIndex]
     if (!raw || typeof raw !== "object") continue
     const msg = raw as Record<string, unknown>
     if (msg.synthetic === true) continue
@@ -197,8 +202,15 @@ export function extractRecentTurns(messages: readonly unknown[]): ExtractedConve
     if (!cleaned) continue
 
     const text = role === "user" ? truncateHead(cleaned, MAX_USER_CHARS) : truncateTail(cleaned, MAX_ASSISTANT_CHARS)
-    const id = typeof msg.id === "string" && msg.id.trim() ? msg.id.trim() : undefined
-    entries.push({ role, text, id })
+    const rawId = typeof msg.id === "string" && msg.id.trim() ? msg.id.trim() : undefined
+    if (role === "user") {
+      userTurnOrdinal += 1
+      const id = rawId ?? `${userTurnOrdinal}:${simpleHash(text)}`
+      userKeys.push({ messageIndex, id })
+      entries.push({ role, text, id, messageIndex })
+    } else {
+      entries.push({ role, text, id: rawId, messageIndex })
+    }
   }
 
   let lastUserIdx = -1
@@ -209,19 +221,18 @@ export function extractRecentTurns(messages: readonly unknown[]): ExtractedConve
     }
   }
   if (lastUserIdx === -1) {
-    return { recentConversation: [], latestUser: null }
+    return { recentConversation: [], latestUser: null, userKeys: [] }
   }
 
   const latest = entries[lastUserIdx]
-  const userTurnOrdinal = entries.slice(0, lastUserIdx + 1).filter((item) => item.role === "user").length
-  const latestID = latest.id ?? `${userTurnOrdinal}:${simpleHash(latest.text)}`
   const beforeLatest = entries
     .slice(Math.max(0, lastUserIdx - MAX_HISTORY_MESSAGES), lastUserIdx)
     .map(({ role, text }) => ({ role, text }))
 
   return {
     recentConversation: beforeLatest,
-    latestUser: { id: latestID, text: latest.text },
+    latestUser: { id: latest.id!, text: latest.text, messageIndex: latest.messageIndex },
+    userKeys,
   }
 }
 
@@ -324,19 +335,76 @@ export function parseJevResponse(
   }
 }
 
-export function formatSanityContext(snapshot: UserSanitySnapshot, userProfile?: string): string {
+export function formatProfileContext(userProfile: string): string {
+  return `<user-profile>\n${userProfile}\n</user-profile>`
+}
+
+export function formatSanityContext(snapshot: UserSanitySnapshot): string {
   const trajectoryText = snapshot.trajectory.map((v) => v.toFixed(2)).join(" -> ")
-  const lines = [
+  return [
     "<user-sanity>",
     `  <current sanity="${snapshot.sanity.toFixed(2)}/4.00" confidence="${snapshot.confidence.toFixed(2)}" emotion="${snapshot.emotion} (${snapshot.emotionConfidence.toFixed(2)})" />`,
     `  <signals correcting="${snapshot.signals.correcting.toFixed(2)}" doubtful="${snapshot.signals.doubtful.toFixed(2)}" sarcastic="${snapshot.signals.sarcastic.toFixed(2)}" />`,
     `  <trajectory>${trajectoryText}</trajectory>`,
-  ]
-  if (userProfile) {
-    lines.push("  <user-profile>", userProfile, "  </user-profile>")
+    "</user-sanity>",
+  ].join("\n")
+}
+
+const MAX_STORED_BLOCKS = 200
+
+function readStoredBlocks(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string") out[k] = v
   }
-  lines.push("</user-sanity>")
-  return lines.join("\n")
+  return out
+}
+
+function appendStoredBlock(
+  existing: Record<string, string>,
+  key: string,
+  block: string,
+): Record<string, string> {
+  const next = { ...existing, [key]: block }
+  const keys = Object.keys(next)
+  if (keys.length <= MAX_STORED_BLOCKS) return next
+  const trimmed: Record<string, string> = {}
+  for (const k of keys.slice(-MAX_STORED_BLOCKS)) {
+    trimmed[k] = next[k]!
+  }
+  return trimmed
+}
+
+export function injectSanityIntoMessages(
+  messages: unknown[],
+  userKeys: readonly { messageIndex: number; id: string }[],
+  blocksByKey: Record<string, string>,
+): void {
+  for (const { messageIndex, id } of userKeys) {
+    const block = blocksByKey[id]
+    if (!block) continue
+    const raw = messages[messageIndex]
+    if (!raw || typeof raw !== "object") continue
+    const msg = raw as Record<string, unknown>
+    if (typeof msg.content === "string") {
+      if (!msg.content.includes("<user-sanity>")) {
+        messages[messageIndex] = { ...msg, content: `${msg.content}\n\n${block}` }
+      }
+    } else if (Array.isArray(msg.content)) {
+      const alreadyHas = msg.content.some(
+        (part) =>
+          part &&
+          typeof part === "object" &&
+          (part as { type?: unknown }).type === "text" &&
+          typeof (part as { text?: unknown }).text === "string" &&
+          ((part as { text: string }).text).includes("<user-sanity>"),
+      )
+      if (!alreadyHas) {
+        messages[messageIndex] = { ...msg, content: [...msg.content, { type: "text", text: block }] }
+      }
+    }
+  }
 }
 
 function getAgentName(agent: unknown): string | undefined {
@@ -395,100 +463,116 @@ export default Plugin.define({
       if (session.parentID) return
 
       const userProfile = loadUserProfile()
-
-      const snapshot = await withLock(session.id, async (): Promise<UserSanitySnapshot | null> => {
-        const fresh = await ctx.session.get({ sessionID: session.id })
-        const existing = isValidSnapshot(fresh.metadata?.userSanity) ? fresh.metadata.userSanity : null
-
-        let messages: readonly unknown[]
-        if (Array.isArray(event.messages) && event.messages.length > 0) {
-          messages = event.messages
-        } else {
-          try {
-            messages = await ctx.session.context({ sessionID: session.id })
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            console.error(`[user-sanity] failed to read session context: ${message}`)
-            return existing
-          }
-        }
-
-        const extracted = extractRecentTurns(messages)
-        if (!extracted.latestUser) return existing
-
-        if (existing && existing.lastMessageID === extracted.latestUser.id) {
-          return existing
-        }
-
-        const apiKey = process.env.OPENROUTER_API_KEY?.trim()
-        if (!apiKey) {
-          if (!missingKeyWarned) {
-            missingKeyWarned = true
-            console.error("[user-sanity] OPENROUTER_API_KEY is not set; skipping Jev evaluation")
-          }
-          return null
-        }
-
-        const endpoint = process.env.USER_SANITY_ENDPOINT?.trim() || DEFAULT_JEV_ENDPOINT
-        const model = process.env.USER_SANITY_MODEL?.trim() || DEFAULT_JEV_MODEL
-        const timeoutMs = Number(process.env.USER_SANITY_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS
-
-        try {
-          const response = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(
-              buildJevPayload({
-                model,
-                recentConversation: extracted.recentConversation,
-                currentUserMessage: extracted.latestUser.text,
-                userProfile,
-              }),
-            ),
-            signal: AbortSignal.timeout(timeoutMs),
-          })
-
-          if (!response.ok) {
-            console.error(`[user-sanity] Jev request failed with HTTP ${response.status}`)
-            return null
-          }
-
-          const json: unknown = await response.json()
-          const next = parseJevResponse(json, {
-            sessionID: session.id,
-            lastMessageID: extracted.latestUser.id,
-            previousTrajectory: existing?.trajectory,
-            profileLoaded: Boolean(userProfile),
-          })
-          if (!next) {
-            console.error("[user-sanity] Jev response did not contain valid answers")
-            return null
-          }
-
-          await ctx.session.update({
-            sessionID: session.id,
-            metadata: { ...fresh.metadata, userSanity: next },
-          })
-          await registration.events.emit("updated", {
-            sessionID: session.id,
-            snapshot: next,
-          } satisfies UserSanityStatus)
-          return next
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          console.error(`[user-sanity] Jev evaluation error: ${message}`)
-          return null
-        }
-      })
-
-      if (snapshot) {
+      if (userProfile) {
         event.system.push({
           type: "text",
-          text: formatSanityContext(snapshot, userProfile),
+          text: formatProfileContext(userProfile),
         })
+      }
+
+      const result = await withLock(
+        session.id,
+        async (): Promise<{
+          extracted: ExtractedConversation
+          blocksByKey: Record<string, string>
+        } | null> => {
+          const fresh = await ctx.session.get({ sessionID: session.id })
+          const existing = isValidSnapshot(fresh.metadata?.userSanity) ? fresh.metadata.userSanity : null
+          const storedBlocks = readStoredBlocks(fresh.metadata?.userSanityBlocks)
+
+          let messages: readonly unknown[]
+          if (Array.isArray(event.messages) && event.messages.length > 0) {
+            messages = event.messages
+          } else {
+            try {
+              messages = await ctx.session.context({ sessionID: session.id })
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error)
+              console.error(`[user-sanity] failed to read session context: ${message}`)
+              return null
+            }
+          }
+
+          const extracted = extractRecentTurns(messages)
+          if (!extracted.latestUser) {
+            return { extracted, blocksByKey: storedBlocks }
+          }
+
+          if (existing && existing.lastMessageID === extracted.latestUser.id) {
+            const blocksByKey = storedBlocks[existing.lastMessageID]
+              ? storedBlocks
+              : appendStoredBlock(storedBlocks, existing.lastMessageID, formatSanityContext(existing))
+            return { extracted, blocksByKey }
+          }
+
+          const apiKey = process.env.OPENROUTER_API_KEY?.trim()
+          if (!apiKey) {
+            if (!missingKeyWarned) {
+              missingKeyWarned = true
+              console.error("[user-sanity] OPENROUTER_API_KEY is not set; skipping Jev evaluation")
+            }
+            return { extracted, blocksByKey: storedBlocks }
+          }
+
+          const endpoint = process.env.USER_SANITY_ENDPOINT?.trim() || DEFAULT_JEV_ENDPOINT
+          const model = process.env.USER_SANITY_MODEL?.trim() || DEFAULT_JEV_MODEL
+          const timeoutMs = Number(process.env.USER_SANITY_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS
+
+          try {
+            const response = await fetch(endpoint, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(
+                buildJevPayload({
+                  model,
+                  recentConversation: extracted.recentConversation,
+                  currentUserMessage: extracted.latestUser.text,
+                  userProfile,
+                }),
+              ),
+              signal: AbortSignal.timeout(timeoutMs),
+            })
+
+            if (!response.ok) {
+              console.error(`[user-sanity] Jev request failed with HTTP ${response.status}`)
+              return { extracted, blocksByKey: storedBlocks }
+            }
+
+            const json: unknown = await response.json()
+            const next = parseJevResponse(json, {
+              sessionID: session.id,
+              lastMessageID: extracted.latestUser.id,
+              previousTrajectory: existing?.trajectory,
+              profileLoaded: Boolean(userProfile),
+            })
+            if (!next) {
+              console.error("[user-sanity] Jev response did not contain valid answers")
+              return { extracted, blocksByKey: storedBlocks }
+            }
+
+            const nextBlocks = appendStoredBlock(storedBlocks, next.lastMessageID, formatSanityContext(next))
+            await ctx.session.update({
+              sessionID: session.id,
+              metadata: { ...fresh.metadata, userSanity: next, userSanityBlocks: nextBlocks },
+            })
+            await registration.events.emit("updated", {
+              sessionID: session.id,
+              snapshot: next,
+            } satisfies UserSanityStatus)
+            return { extracted, blocksByKey: nextBlocks }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            console.error(`[user-sanity] Jev evaluation error: ${message}`)
+            return { extracted, blocksByKey: storedBlocks }
+          }
+        },
+      )
+
+      if (result && Array.isArray(event.messages)) {
+        injectSanityIntoMessages(event.messages, result.extracted.userKeys, result.blocksByKey)
       }
     })
   },

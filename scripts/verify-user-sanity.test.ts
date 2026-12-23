@@ -110,7 +110,11 @@ test("pure helpers extract sliding window, cache profile by mtime, parse Jev, an
       content: [{ type: "text", text: "<system-update>date changed</system-update>\n不要改 docker-compose.yml" }],
     },
   ])
-  expect(extracted.latestUser).toEqual({ id: "u2", text: "不要改 docker-compose.yml" })
+  expect(extracted.latestUser).toEqual({ id: "u2", text: "不要改 docker-compose.yml", messageIndex: 4 })
+  expect(extracted.userKeys).toEqual([
+    { messageIndex: 0, id: "u1" },
+    { messageIndex: 4, id: "u2" },
+  ])
   expect(extracted.recentConversation).toEqual([
     { role: "user", text: "Turn 1 instruction" },
     { role: "assistant", text: "Turn 1 reply" },
@@ -158,18 +162,36 @@ test("pure helpers extract sliding window, cache profile by mtime, parse Jev, an
   expect(snap).not.toBeNull()
   expect(snap!.trajectory).toEqual([2.8, 2.5, 2.1, 1.8, 1.39])
 
-  const xml = mod.formatSanityContext(snap!, "baseline v2 updated")
+  const xml = mod.formatSanityContext(snap!)
   expect(xml).toContain("<user-sanity>")
   expect(xml).toContain('sanity="1.39/4.00" confidence="0.68" emotion="frustrated (0.98)"')
   expect(xml).toContain('correcting="0.98" doubtful="0.85" sarcastic="0.12"')
   expect(xml).toContain("<trajectory>2.80 -> 2.50 -> 2.10 -> 1.80 -> 1.39</trajectory>")
-  expect(xml).toContain("<user-profile>\nbaseline v2 updated\n  </user-profile>")
+  expect(xml).not.toContain("<user-profile>")
   // Pure telemetry: no directive instructions.
   expect(xml).not.toContain("必须")
   expect(xml).not.toContain("禁止")
 
-  const xmlNoProfile = mod.formatSanityContext(snap!, undefined)
-  expect(xmlNoProfile).not.toContain("<user-profile>")
+  const profileXml = mod.formatProfileContext("baseline v2 updated")
+  expect(profileXml).toBe("<user-profile>\nbaseline v2 updated\n</user-profile>")
+
+  // 6. injectSanityIntoMessages replays historical blocks onto prior user messages and appends to latest.
+  const wireMessages: unknown[] = [
+    { role: "user", content: "Turn 1" },
+    { role: "assistant", content: "Reply 1" },
+    { role: "user", content: [{ type: "text", text: "Turn 2" }] },
+  ]
+  const exWire = mod.extractRecentTurns(wireMessages)
+  const blocks: Record<string, string> = {
+    [exWire.userKeys[0]!.id]: "<user-sanity>t1</user-sanity>",
+    [exWire.userKeys[1]!.id]: xml,
+  }
+  mod.injectSanityIntoMessages(wireMessages, exWire.userKeys, blocks)
+  expect((wireMessages[0] as { content: string }).content).toBe("Turn 1\n\n<user-sanity>t1</user-sanity>")
+  expect((wireMessages[2] as { content: Array<{ type: string; text: string }> }).content).toEqual([
+    { type: "text", text: "Turn 2" },
+    { type: "text", text: xml },
+  ])
 })
 
 test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, isolates subagents, and updates TUI sidebar", async () => {
@@ -448,9 +470,10 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
       await api("POST", `/api/experimental/session/${encodeURIComponent(sessionID)}/wait`)
       const turns = chatCalls.slice(start).filter((c) => c.model === "main-model")
       expect(turns.length).toBeGreaterThan(0)
-      return turns.map((c) =>
-        JSON.stringify(c.messages.filter((m) => m.role === "system" || m.role === "developer")),
-      )
+      return turns.map((c) => ({
+        system: JSON.stringify(c.messages.filter((m) => m.role === "system" || m.role === "developer")),
+        users: c.messages.filter((m) => m.role === "user").map((m) => JSON.stringify(m.content)),
+      }))
     }
 
     // Wait for user-sanity plugin to be active with both server and tui features.
@@ -475,51 +498,64 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
       location: { directory: project },
       model: { providerID: "mock", id: "main-model" },
     })
-    const turn1Systems = await runTurn(rootSession.id, "TURN1_WITH_TOOL 请帮我看下目录")
-    expect(turn1Systems.length).toBe(2)
+    const turn1 = await runTurn(rootSession.id, "TURN1_WITH_TOOL 请帮我看下目录")
+    expect(turn1.length).toBe(2)
     expect(jevCalls.length).toBe(1)
     expect(jevCalls[0]!.auth).toBe("Bearer test-openrouter-key")
     expect(jevCalls[0]!.body.state.user_profile).toBe(profileText)
     expect(jevCalls[0]!.body.state.current_user_message).toContain("TURN1_WITH_TOOL")
-    for (const sys of turn1Systems) {
-      expect(sys).toContain("<user-sanity>")
-      expect(sys).toContain('sanity=\\"3.00/4.00\\"')
-      expect(sys).toContain("<user-profile>")
-      expect(sys).toContain(JSON.stringify(profileText).slice(1, -1))
+    for (const step of turn1) {
+      // System prompt carries static <user-profile> only, never dynamic <user-sanity>.
+      expect(step.system).toContain("<user-profile>")
+      expect(step.system).toContain(JSON.stringify(profileText).slice(1, -1))
+      expect(step.system).not.toContain("<user-sanity>")
+      // Dynamic <user-sanity> lives on the user message.
+      expect(step.users.at(-1)).toContain("<user-sanity>")
+      expect(step.users.at(-1)).toContain('sanity=\\"3.00/4.00\\"')
     }
+    // Tool loop preserves exact byte-for-byte prefix on both system and user message.
+    expect(turn1[1]!.system).toBe(turn1[0]!.system)
+    expect(turn1[1]!.users[0]).toBe(turn1[0]!.users[0])
+
     const status1 = await rpcStatus(rootSession.id)
     expect(status1.snapshot?.sanity).toBe(3)
     expect(status1.snapshot?.trajectory).toEqual([3])
     expect(status1.snapshot?.profileLoaded).toBe(true)
 
-    // 2. Turn 2: sliding window includes Turn 1, trajectory appends [3, 2.05].
-    const turn2Systems = await runTurn(rootSession.id, "不要改 docker-compose.yml，只改 config.yaml")
+    // 2. Turn 2: sliding window includes Turn 1, trajectory appends [3, 2.05], and full prefix stays byte-identical.
+    const turn2 = await runTurn(rootSession.id, "不要改 docker-compose.yml，只改 config.yaml")
     expect(jevCalls.length).toBe(2)
     expect(jevCalls[1]!.body.state.recent_conversation?.length).toBeGreaterThanOrEqual(2)
-    expect(turn2Systems[0]).toContain('sanity=\\"2.05/4.00\\"')
-    expect(turn2Systems[0]).toContain("<trajectory>3.00 -> 2.05</trajectory>")
+    expect(turn2[0]!.system).toBe(turn1[0]!.system)
+    expect(turn2[0]!.users[0]).toBe(turn1[0]!.users[0])
+    expect(turn2[0]!.users.at(-1)).toContain('sanity=\\"2.05/4.00\\"')
+    expect(turn2[0]!.users.at(-1)).toContain("<trajectory>3.00 -> 2.05</trajectory>")
     const status2 = await rpcStatus(rootSession.id)
     expect(status2.snapshot?.sanity).toBe(2.05)
     expect(status2.snapshot?.emotion).toBe("frustrated")
     expect(status2.snapshot?.trajectory).toEqual([3, 2.05])
 
-    // 3. Child subagent session: Jev is NOT called and <user-sanity> is NOT injected.
+    // 3. Child subagent session: Jev is NOT called and neither <user-sanity> nor <user-profile> is injected.
     const childSession = await createSession({
       location: { directory: project },
       parentID: rootSession.id,
       model: { providerID: "mock", id: "main-model" },
     })
-    const childSystems = await runTurn(childSession.id, "subagent task")
+    const childTurn = await runTurn(childSession.id, "subagent task")
     // Child completion wakes parent with <background-result>; wait for parent to settle and verify no extra Jev call.
     await api("POST", `/api/experimental/session/${encodeURIComponent(rootSession.id)}/wait`)
     expect(jevCalls.length).toBe(2)
-    expect(childSystems[0]).not.toContain("<user-sanity>")
+    expect(childTurn[0]!.system).not.toContain("<user-sanity>")
+    expect(childTurn[0]!.system).not.toContain("<user-profile>")
+    expect(childTurn[0]!.users.at(-1)).not.toContain("<user-sanity>")
 
-    // 4. Fail-safe: when Jev returns HTTP 500, turn still succeeds and does not inject stale telemetry.
+    // 4. Fail-safe: when Jev returns HTTP 500, turn still succeeds, prefix stays intact, and new user message has no stale telemetry.
     failNextJev = true
-    const turn3Systems = await runTurn(rootSession.id, "Third turn during Jev outage")
+    const turn3 = await runTurn(rootSession.id, "Third turn during Jev outage")
     expect(jevCalls.length).toBe(3)
-    expect(turn3Systems.at(-1)).not.toContain("<user-sanity>")
+    expect(turn3.at(-1)!.system).toBe(turn1[0]!.system)
+    expect(turn3.at(-1)!.users[0]).toBe(turn1[0]!.users[0])
+    expect(turn3.at(-1)!.users.at(-1)).not.toContain("<user-sanity>")
 
     // 5. TUI sidebar slot formatting and RPC event wiring.
     const solidMock = {
