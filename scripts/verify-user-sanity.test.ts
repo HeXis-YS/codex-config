@@ -172,28 +172,55 @@ test("pure helpers extract sliding window, cache profile by mtime, parse Jev, an
   expect(xml).not.toContain("必须")
   expect(xml).not.toContain("禁止")
 
-  const profileXml = mod.formatProfileContext("baseline v2 updated")
-  expect(profileXml).toBe("<user-profile>\nbaseline v2 updated\n</user-profile>")
+  const sysWithProfile = mod.formatSystemContext({ includeInfo: true, userProfile: "baseline v2 updated" })
+  expect(sysWithProfile).toContain("<user-sanity-info>")
+  expect(sysWithProfile).toContain("0.00–4.00")
+  expect(sysWithProfile).toContain("1 明显挫败")
+  expect(sysWithProfile).toContain("2 紧绷")
+  expect(sysWithProfile).toContain("<user-profile>\nbaseline v2 updated\n</user-profile>")
+  expect(sysWithProfile).not.toContain("必须")
+  expect(sysWithProfile).not.toContain("禁止")
+  expect(sysWithProfile).not.toContain("建议")
+  expect(sysWithProfile).not.toContain("应当")
 
-  // 6. injectSanityIntoMessages replays historical blocks onto prior user messages and appends to latest.
+  const sysNoProfile = mod.formatSystemContext({ includeInfo: true })
+  expect(sysNoProfile).toContain("<user-sanity-info>")
+  expect(sysNoProfile).not.toContain("</user-profile>")
+
+  const sysNoInfo = mod.formatSystemContext({ includeInfo: false, userProfile: "profile only" })
+  expect(sysNoInfo).not.toContain("<user-sanity-info>")
+  expect(sysNoInfo).toContain("<user-profile>\nprofile only\n</user-profile>")
+  expect(mod.formatSystemContext({ includeInfo: false })).toBeUndefined()
+
+  // 5b. isValidSnapshot rejects malformed trajectory / non-finite numbers.
+  expect(mod.isValidSnapshot(snap)).toBe(true)
+  expect(mod.isValidSnapshot({ ...snap!, trajectory: [1, "bad"] })).toBe(false)
+  expect(mod.isValidSnapshot({ ...snap!, sanity: Number.NaN })).toBe(false)
+
+  // 6. injectSanityIntoMessages replays historical blocks onto prior user messages, appends to latest,
+  //    and still injects when the user literally mentions "<user-sanity>" in prose.
   const wireMessages: unknown[] = [
-    { role: "user", content: "Turn 1" },
+    { role: "user", content: "Turn 1 mentions <user-sanity> tag literally" },
     { role: "assistant", content: "Reply 1" },
     { role: "user", content: [{ type: "text", text: "Turn 2" }] },
   ]
   const exWire = mod.extractRecentTurns(wireMessages)
   const blocks: Record<string, string> = {
-    [exWire.userKeys[0]!.id]: "<user-sanity>t1</user-sanity>",
+    [exWire.userKeys[0]!.id]: xml,
     [exWire.userKeys[1]!.id]: xml,
   }
   mod.injectSanityIntoMessages(wireMessages, exWire.userKeys, blocks)
-  expect((wireMessages[0] as { content: string }).content).toBe("Turn 1\n\n<user-sanity>t1</user-sanity>")
+  expect((wireMessages[0] as { content: string }).content).toBe(`Turn 1 mentions <user-sanity> tag literally\n\n${xml}`)
   expect((wireMessages[2] as { content: Array<{ type: string; text: string }> }).content).toEqual([
     { type: "text", text: "Turn 2" },
     { type: "text", text: xml },
   ])
+  // Calling injectSanityIntoMessages a second time is idempotent.
+  mod.injectSanityIntoMessages(wireMessages, exWire.userKeys, blocks)
+  expect((wireMessages[0] as { content: string }).content).toBe(`Turn 1 mentions <user-sanity> tag literally\n\n${xml}`)
+  expect((wireMessages[2] as { content: Array<{ type: string; text: string }> }).content.length).toBe(2)
 
-  // 7. <conversation-checkpoint> is stripped as harness content and never treated as a human turn.
+  // 7. <conversation-checkpoint> is stripped as harness content and isolates fallback keys across compaction epochs.
   const checkpointOnly = mod.extractRecentTurns([
     {
       role: "user",
@@ -204,18 +231,32 @@ test("pure helpers extract sliding window, cache profile by mtime, parse Jev, an
   expect(checkpointOnly.userKeys).toEqual([])
   expect(checkpointOnly.recentConversation).toEqual([])
 
+  const preCompact = mod.extractRecentTurns([{ role: "user", content: "继续" }])
   const afterCheckpoint = mod.extractRecentTurns([
     {
       role: "user",
       content: "<conversation-checkpoint>\n<summary>\n## Objective\n- Fix bug\n</summary>\n</conversation-checkpoint>",
     },
     { role: "assistant", content: "Resumed reply" },
-    { role: "user", content: "Next real user turn" },
+    { role: "user", content: "继续" },
   ])
-  expect(afterCheckpoint.latestUser?.text).toBe("Next real user turn")
+  expect(afterCheckpoint.latestUser?.text).toBe("继续")
   expect(afterCheckpoint.userKeys.length).toBe(1)
   expect(afterCheckpoint.userKeys[0]!.messageIndex).toBe(2)
   expect(afterCheckpoint.recentConversation).toEqual([{ role: "assistant", text: "Resumed reply" }])
+  expect(afterCheckpoint.latestUser!.id).not.toBe(preCompact.latestUser!.id)
+
+  // 8. <skill_content> is collapsed to a short marker so long skill docs do not truncate the user's real message.
+  const longSkillBody = "x".repeat(3000)
+  const withSkill = mod.extractRecentTurns([
+    {
+      role: "user",
+      content: `<skill_content name="correct-course">\n${longSkillBody}\n</skill_content>为什么不加载 @write-prompt ？`,
+    },
+  ])
+  expect(withSkill.latestUser?.text).toContain("[invoked skill: correct-course]")
+  expect(withSkill.latestUser?.text).toContain("为什么不加载 @write-prompt ？")
+  expect(withSkill.latestUser?.text).not.toContain("xxxx")
 })
 
 test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, isolates subagents, and updates TUI sidebar", async () => {
@@ -386,6 +427,29 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
                   id: "call_glob_1",
                   type: "function",
                   function: { name: "glob", arguments: JSON.stringify({ pattern: "*" }) },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+          body.stream,
+        )
+      }
+
+      // Trigger one tool call on Turn 3 (during Jev outage) to verify failed Jev is NOT retried on every tool step.
+      if (serialized.includes("TURN3_FAIL_WITH_TOOL") && !serialized.includes("call_glob_3")) {
+        return respondChoice(
+          body.model,
+          {
+            index: 0,
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: "call_glob_3",
+                  type: "function",
+                  function: { name: "glob", arguments: JSON.stringify({ pattern: "*.txt" }) },
                 },
               ],
             },
@@ -576,10 +640,12 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
     expect(jevCalls[0]!.body.state.user_profile).toBe(profileText)
     expect(jevCalls[0]!.body.state.current_user_message).toContain("TURN1_WITH_TOOL")
     for (const step of turn1) {
-      // System prompt carries static <user-profile> only, never dynamic <user-sanity>.
+      // System prompt carries static <user-sanity-info> and <user-profile> only, never dynamic telemetry.
+      expect(step.system).toContain("<user-sanity-info>")
       expect(step.system).toContain("<user-profile>")
       expect(step.system).toContain(JSON.stringify(profileText).slice(1, -1))
-      expect(step.system).not.toContain("<user-sanity>")
+      expect(step.system).not.toContain("</user-sanity>")
+      expect(step.system).not.toContain('sanity=\\"3.00/4.00\\"')
       // Dynamic <user-sanity> lives on the user message.
       expect(step.users.at(-1)).toContain("<user-sanity>")
       expect(step.users.at(-1)).toContain('sanity=\\"3.00/4.00\\"')
@@ -617,12 +683,15 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
     await api("POST", `/api/experimental/session/${encodeURIComponent(rootSession.id)}/wait`)
     expect(jevCalls.length).toBe(2)
     expect(childTurn[0]!.system).not.toContain("<user-sanity>")
+    expect(childTurn[0]!.system).not.toContain("<user-sanity-info>")
     expect(childTurn[0]!.system).not.toContain("<user-profile>")
     expect(childTurn[0]!.users.at(-1)).not.toContain("<user-sanity>")
 
-    // 4. Fail-safe: when Jev returns HTTP 500, turn still succeeds, prefix stays intact, and new user message has no stale telemetry.
+    // 4. Fail-safe: when Jev returns HTTP 500, turn still succeeds, tool loop does NOT retry failed Jev on step 2,
+    //    prefix stays intact, and new user message has no stale telemetry.
     failNextJev = true
-    const turn3 = await runTurn(rootSession.id, "Third turn during Jev outage")
+    const turn3 = await runTurn(rootSession.id, "TURN3_FAIL_WITH_TOOL Third turn during Jev outage")
+    expect(turn3.length).toBe(2)
     expect(jevCalls.length).toBe(3)
     expect(turn3.at(-1)!.system).toBe(turn1[0]!.system)
     expect(turn3.at(-1)!.users[0]).toBe(turn1[0]!.users[0])
@@ -712,14 +781,35 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
 
     expect(registeredSlot?.append).toBe("sidebar.content")
     expect(listener).toBeDefined()
+    // Malformed metadata snapshot is rejected instead of crashing formatSidebarDisplay.
+    expect(tuiMod.readMetadataSnapshot({ metadata: { userSanity: { sanity: 2, emotion: "calm", signals: {} } } })).toBeNull()
+    expect(tuiMod.readMetadataSnapshot({ metadata: { userSanity: status2.snapshot } })).toEqual(status2.snapshot)
+
+    // Cross-directory updated event (e.g. after session.move to a worktree) is still accepted by sessionID.
     listener!({
       details: {
         type: "rpc.user-sanity.updated",
-        location: { directory: project },
+        location: { directory: "/other/worktree" },
         data: status2,
       },
     })
     expect(invalidated).toEqual([rootSession.id])
+
+    // Stale updated event with an older updatedAt must not overwrite a newer snapshot.
+    const olderStatus = {
+      sessionID: rootSession.id,
+      snapshot: { ...(status2.snapshot as UserSanitySnapshot), sanity: 0.5, updatedAt: (status2.snapshot as UserSanitySnapshot).updatedAt - 10_000 },
+    }
+    listener!({
+      details: {
+        type: "rpc.user-sanity.updated",
+        location: { directory: project },
+        data: olderStatus,
+      },
+    })
+    const rendered = registeredSlot!.render!({ sessionID: rootSession.id }) as { props?: { when?: UserSanitySnapshot } }
+    expect(rendered?.props?.when?.sanity).toBe(2.05)
+
     if (typeof cleanup === "function") cleanup()
   } finally {
     serverProc.kill()

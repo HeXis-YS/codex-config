@@ -1,6 +1,6 @@
 import { createEffect, createSignal, Show } from "solid-js"
 import { Plugin } from "@opencode/plugin/tui"
-import { UserSanityRpc, type UserSanitySnapshot, type UserSanityStatus } from "./rpc"
+import { isValidSnapshot, UserSanityRpc, type UserSanitySnapshot, type UserSanityStatus } from "./rpc"
 
 const UPDATED_EVENT_TYPE = `rpc.${UserSanityRpc.id}.updated` as const
 const BAR_WIDTH = 10
@@ -45,14 +45,11 @@ export function formatSidebarDisplay(snapshot: UserSanitySnapshot): SidebarDispl
   return { header, meterLine, signalsLine, trajectoryLine }
 }
 
-function readMetadataSnapshot(session: unknown): UserSanitySnapshot | null {
+export function readMetadataSnapshot(session: unknown): UserSanitySnapshot | null {
   if (!session || typeof session !== "object") return null
   const meta = (session as { metadata?: Record<string, unknown> }).metadata
   const raw = meta?.userSanity
-  if (!raw || typeof raw !== "object") return null
-  const s = raw as Partial<UserSanitySnapshot>
-  if (typeof s.sanity !== "number" || typeof s.emotion !== "string" || !s.signals) return null
-  return raw as UserSanitySnapshot
+  return isValidSnapshot(raw) ? raw : null
 }
 
 export default Plugin.define({
@@ -61,15 +58,24 @@ export default Plugin.define({
     const [snapshots, setSnapshots] = createSignal<Record<string, UserSanitySnapshot | null>>({})
 
     const updateSnapshot = (sessionID: string, snapshot: UserSanitySnapshot | null) => {
-      setSnapshots((prev) => ({ ...prev, [sessionID]: snapshot }))
+      setSnapshots((prev) => {
+        const existing = prev[sessionID]
+        if (existing && snapshot && snapshot.updatedAt < existing.updatedAt) {
+          return prev
+        }
+        if (existing && snapshot === null) {
+          return prev
+        }
+        return { ...prev, [sessionID]: snapshot }
+      })
     }
 
     const stopListen = context.data.listen(({ details }) => {
       if (details.type !== UPDATED_EVENT_TYPE) return
-      const activeLocation = context.location ?? context.data.location.default()
-      if (details.location?.directory !== activeLocation.directory) return
 
       const data = details.data as UserSanityStatus
+      if (!data || typeof data.sessionID !== "string") return
+      if (data.snapshot !== null && !isValidSnapshot(data.snapshot)) return
       updateSnapshot(data.sessionID, data.snapshot)
       context.data.session.invalidate(data.sessionID)
     })
@@ -91,6 +97,8 @@ export default Plugin.define({
             .status({ sessionID: targetID }, { location: { directory: location.directory } })
             .then((res) => {
               const status = res as UserSanityStatus
+              if (!status || typeof status.sessionID !== "string") return
+              if (status.snapshot !== null && !isValidSnapshot(status.snapshot)) return
               updateSnapshot(status.sessionID, status.snapshot)
             })
             .catch(() => {

@@ -24,6 +24,41 @@ export type UserSanityStatus = {
   snapshot: UserSanitySnapshot | null
 }
 
+export function isValidSnapshot(value: unknown): value is UserSanitySnapshot {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const v = value as Record<string, unknown>
+  if (
+    typeof v.sessionID !== "string" ||
+    typeof v.lastMessageID !== "string" ||
+    typeof v.updatedAt !== "number" ||
+    !Number.isFinite(v.updatedAt) ||
+    typeof v.sanity !== "number" ||
+    !Number.isFinite(v.sanity) ||
+    typeof v.confidence !== "number" ||
+    !Number.isFinite(v.confidence) ||
+    typeof v.emotion !== "string" ||
+    typeof v.emotionConfidence !== "number" ||
+    !Number.isFinite(v.emotionConfidence) ||
+    typeof v.profileLoaded !== "boolean" ||
+    !Array.isArray(v.trajectory) ||
+    !v.trajectory.every((n) => typeof n === "number" && Number.isFinite(n))
+  ) {
+    return false
+  }
+  const sig = v.signals as Record<string, unknown> | undefined
+  return Boolean(
+    sig &&
+      typeof sig === "object" &&
+      !Array.isArray(sig) &&
+      typeof sig.correcting === "number" &&
+      Number.isFinite(sig.correcting) &&
+      typeof sig.doubtful === "number" &&
+      Number.isFinite(sig.doubtful) &&
+      typeof sig.sarcastic === "number" &&
+      Number.isFinite(sig.sarcastic),
+  )
+}
+
 const snapshotSchema = {
   type: "object",
   properties: {
