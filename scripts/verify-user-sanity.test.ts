@@ -192,6 +192,30 @@ test("pure helpers extract sliding window, cache profile by mtime, parse Jev, an
     { type: "text", text: "Turn 2" },
     { type: "text", text: xml },
   ])
+
+  // 7. <conversation-checkpoint> is stripped as harness content and never treated as a human turn.
+  const checkpointOnly = mod.extractRecentTurns([
+    {
+      role: "user",
+      content: "<conversation-checkpoint>\n<summary>\n## Objective\n- Fix bug\n</summary>\n</conversation-checkpoint>",
+    },
+  ])
+  expect(checkpointOnly.latestUser).toBeNull()
+  expect(checkpointOnly.userKeys).toEqual([])
+  expect(checkpointOnly.recentConversation).toEqual([])
+
+  const afterCheckpoint = mod.extractRecentTurns([
+    {
+      role: "user",
+      content: "<conversation-checkpoint>\n<summary>\n## Objective\n- Fix bug\n</summary>\n</conversation-checkpoint>",
+    },
+    { role: "assistant", content: "Resumed reply" },
+    { role: "user", content: "Next real user turn" },
+  ])
+  expect(afterCheckpoint.latestUser?.text).toBe("Next real user turn")
+  expect(afterCheckpoint.userKeys.length).toBe(1)
+  expect(afterCheckpoint.userKeys[0]!.messageIndex).toBe(2)
+  expect(afterCheckpoint.recentConversation).toEqual([{ role: "assistant", text: "Resumed reply" }])
 })
 
 test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, isolates subagents, and updates TUI sidebar", async () => {
@@ -269,6 +293,7 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
     messages: { role: string; content: unknown }[]
   }
   const chatCalls: ChatCaptured[] = []
+  let compactionCalls = 0
 
   const respondChoice = (
     model: string,
@@ -282,6 +307,7 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
       finish_reason: string
     },
     stream?: boolean,
+    usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
   ) => {
     const result = {
       id: "verify-user-sanity",
@@ -289,7 +315,7 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
       created: 0,
       model,
       choices: [choice],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      usage,
     }
     if (!stream) return Response.json(result)
     const delta: Record<string, unknown> = { role: "assistant" }
@@ -320,6 +346,22 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
       writeFileSync(join(run, "chat-requests.json"), JSON.stringify(chatCalls, null, 2))
 
       if (body.model === "title-model") {
+        const joined = JSON.stringify(body.messages)
+        if (joined.includes("<template>") || joined.includes("handoff brief") || joined.includes("required summary template")) {
+          compactionCalls += 1
+          return respondChoice(
+            body.model,
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: "## Objective\n- Compacted objective\n## Work State\n- Active",
+              },
+              finish_reason: "stop",
+            },
+            body.stream,
+          )
+        }
         return respondChoice(
           body.model,
           { index: 0, message: { role: "assistant", content: "Title" }, finish_reason: "stop" },
@@ -353,6 +395,30 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
         )
       }
 
+      // Trigger high token usage + tool call on Turn 4 so OpenCode performs synchronous compaction mid-turn.
+      if (serialized.includes("TURN4_COMPACT_TRIGGER") && !serialized.includes("<conversation-checkpoint>")) {
+        return respondChoice(
+          body.model,
+          {
+            index: 0,
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: "call_glob_4",
+                  type: "function",
+                  function: { name: "glob", arguments: JSON.stringify({ pattern: "*.txt" }) },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+          body.stream,
+          { prompt_tokens: 195000, completion_tokens: 1000, total_tokens: 196000 },
+        )
+      }
+
       return respondChoice(
         body.model,
         { index: 0, message: { role: "assistant", content: "ACK" }, finish_reason: "stop" },
@@ -367,6 +433,11 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
 
   const configPath = join(baseEnv.XDG_CONFIG_HOME, "opencode", "opencode.json")
   const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>
+  config.compaction = {
+    ...(config.compaction as Record<string, unknown>),
+    background: false,
+    model: "mock/title-model",
+  }
   config.agents = {
     ...(config.agents as Record<string, unknown>),
     title: { model: "mock/title-model" },
@@ -556,6 +627,28 @@ test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, 
     expect(turn3.at(-1)!.system).toBe(turn1[0]!.system)
     expect(turn3.at(-1)!.users[0]).toBe(turn1[0]!.users[0])
     expect(turn3.at(-1)!.users.at(-1)).not.toContain("<user-sanity>")
+
+    // 4.5. Compaction isolation: synchronous compaction and its <conversation-checkpoint> must NOT trigger Jev or receive <user-sanity>.
+    const turn4 = await runTurn(rootSession.id, "TURN4_COMPACT_TRIGGER 请触发压缩")
+    expect(compactionCalls).toBe(1)
+    expect(turn4.length).toBe(2)
+    // Only Turn 4's real human message triggers Jev (call #4); neither compaction nor checkpoint continuation triggers another call.
+    expect(jevCalls.length).toBe(4)
+    expect(jevCalls[3]!.body.state.current_user_message).toContain("TURN4_COMPACT_TRIGGER")
+    const resumedUsers = turn4[1]!.users
+    const checkpointUser = resumedUsers.find((u) => u.includes("<conversation-checkpoint>"))
+    expect(checkpointUser).toBeDefined()
+    expect(checkpointUser).not.toContain("<user-sanity>")
+
+    // Turn 5 after compaction: only the real user turn triggers Jev, and checkpoint is excluded from recent_conversation.
+    const turn5 = await runTurn(rootSession.id, "Turn 5 after compaction")
+    expect(jevCalls.length).toBe(5)
+    expect(jevCalls[4]!.body.state.current_user_message).toBe("Turn 5 after compaction")
+    expect(JSON.stringify(jevCalls[4]!.body.state.recent_conversation ?? [])).not.toContain("<conversation-checkpoint>")
+    const turn5Checkpoint = turn5[0]!.users.find((u) => u.includes("<conversation-checkpoint>"))
+    expect(turn5Checkpoint).toBeDefined()
+    expect(turn5Checkpoint).not.toContain("<user-sanity>")
+    expect(turn5[0]!.users.at(-1)).toContain("<user-sanity>")
 
     // 5. TUI sidebar slot formatting and RPC event wiring.
     const solidMock = {

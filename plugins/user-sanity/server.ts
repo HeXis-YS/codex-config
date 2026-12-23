@@ -146,6 +146,7 @@ function stripHarnessTags(text: string): string {
     .replace(/<system-update>[\s\S]*?<\/system-update>/g, "")
     .replace(/<background-result\b[^>]*>[\s\S]*?<\/background-result>/g, "")
     .replace(/<orchestrator-timeout\b[^>]*>[\s\S]*?<\/orchestrator-timeout>/g, "")
+    .replace(/<conversation-checkpoint\b[^>]*>[\s\S]*?<\/conversation-checkpoint>/g, "")
     .replace(/<user-sanity>[\s\S]*?<\/user-sanity>/g, "")
     .trim()
 }
