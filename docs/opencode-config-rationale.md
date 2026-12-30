@@ -376,3 +376,23 @@
 
 - **已验证项**：`bun test scripts/verify-credentials.test.ts` 验证 YAML 列表解析（拒绝旧字典格式）、`prompt` 输入脱敏及 `mention` 偏移调整、HTTP 请求头/URL 查询参数替换与请求体保留、`experimental.ws.handshake` 纯函数单测，以及无 `OPENROUTER_API_KEY` 环境变量的隔离 `opencode v2.7.0` 服务端下，由单一 `credentials.yaml` 完成用户消息入库前脱敏、`vti` / `openrouter` 请求鉴权、`shell` 工具前后还原与脱敏、以及 `user-sanity` Jev 鉴权（确认 Jev 请求体亦无裸密钥）。
 - **未验证项**：未针对真实远端 WebSocket provider 端点执行 `experimental.ws.handshake` 实网抓包验证，也未在真实线上账号上调用真实 API 端点。
+
+## 按环境拼接 AGENTS.md（2026-12-30）
+
+对应制品：[`AGENTS.global.md`](../AGENTS.global.md)、[`AGENTS.container.md`](../AGENTS.container.md)、[`AGENTS.host.md`](../AGENTS.host.md)、[`install.sh`](../install.sh)、[`scripts/verify-opencode-install.sh`](../scripts/verify-opencode-install.sh) 与 [`README.md`](../README.md)。
+
+### 事实与来源
+
+- 先前 [`bc97f1a`](https://github.com/HeXis-YS/codex-config/commit/bc97f1a) 移除了 `install.sh` 中用于共享技能分发的容器/宿主机目录分支，并将所有配置统一安装至 `${XDG_CONFIG_HOME:-$HOME/.config}/opencode`；但 [`AGENTS.global.md`](../AGENTS.global.md) §9 仍写死“本配置用于隔离沙箱”及 `sudo` 免询问授权，直接安装到宿主机（裸机）会导致 Agent 误判权限与爆炸半径（规则层面分析见[规则设计依据](agent-rule-rationale.md#6-区分必需依赖与工具偏好)）。
+- 仓库内已存在多处对 `§9` 的引用，直接将容器/宿主机片段作为第 12 节拼接到 `AGENTS.global.md` 末尾无需模板占位符或重排章节号。
+
+### 决策、取舍与边界
+
+- **仅针对 `AGENTS.md` 恢复环境识别并支持显式覆盖**：[`install.sh`](../install.sh) 通过 `detect_install_env()`（沿用 `SANDBOX_ID`、`/.dockerenv`、`/run/.containerenv` 与 `/proc/1/cgroup` 检测）判定 `container` 或 `host`，并支持 `--env container|host`（含 `--env=`）与 `OPENCODE_INSTALL_ENV`（优先级：`--env` > `OPENCODE_INSTALL_ENV` > 自动检测；非法参数或未知选项 fail-close 报错）。随后将 `AGENTS.global.md`、空行与 `AGENTS.<env>.md` 拼接安装为 `$target/AGENTS.md`。
+- **不恢复被移除的共享技能宿主机分支**：配置、插件、技能与模型规则仍保持 `bc97f1a` 后的统一安装路径，不引入 `findmnt` 或宿主机独立技能目录。
+- **适用边界与重评条件**：`detect_install_env()` 依赖常见容器标记与 cgroup 字符串，在非常规容器运行时或自定义隔离命名空间下可能退回 `host`，此时可通过 `--env` 或 `OPENCODE_INSTALL_ENV` 显式指定；若未来在宿主机上也采用强制沙箱隔离工具，可根据新隔离边界更新 `AGENTS.host.md`。
+
+### 复核与验证边界
+
+- **已验证项**：`bash -n install.sh`、`./scripts/verify-opencode-install.sh`（覆盖默认自动检测、`--env host`、`--env=container`、`OPENCODE_INSTALL_ENV`、CLI 覆盖环境变量、`SANDBOX_ID` 自动识别容器、非法 `--env`/`OPENCODE_INSTALL_ENV`/`--profile` 报错拒绝，以及非分发文档 `docs/` 与片段源文件不进入 `$target`）与 `git diff --check`。
+- **未验证项**：未在真实宿主机（非容器）环境下实跑 `install.sh` 的无参数自动探测分支，宿主机的自动判定由检测条件逻辑推断；静态规则评审不能代替实测模型在宿主机任务中对第 12 章边界的遵循率。

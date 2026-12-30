@@ -6,7 +6,7 @@
 
 需要 Bash、Git 和常用文件工具。没有 OpenCode 2 CLI 时，安装脚本会用 `curl` 下载安装，需要网络访问。Linux `x86_64` 且具备 `AVX2` 指令集的环境还会额外使用 `curl`、`jq`、`tar`、`sha1sum`、`sha256sum`、`getconf` 从 npm registry（可用 `ZVEC_GREP_NPM_REGISTRY` 覆盖）安装并更新 [`zvec-grep`](https://github.com/zvec-ai/zvec-grep)（`zg`）。安装前检查[配置模板](templates/opencode.json)中的服务地址与凭据。
 
-运行[安装脚本](install.sh)会统一向 OpenCode 配置目录安装配置、全局规则、技能、插件和模型专用约束：
+运行[安装脚本](install.sh)会统一向 OpenCode 配置目录安装配置、全局规则、技能、插件和模型专用约束；其中用户级 `AGENTS.md` 由通用规则与容器/宿主机环境片段自动拼接而成（可用 `--env container|host` 或 `OPENCODE_INSTALL_ENV` 显式覆盖）：
 
 - `zvec-grep`：仅在检测到 Linux `x86_64` 且 `/proc/cpuinfo` 含 `avx2` 标志时，拉取最新版 `@zvec/zvec-grep-linux-x64-gnu` 安装至 `~/.zvec-grep/dist/<version>/`（链接到 `~/.local/bin/zg`），并在生成的 `opencode.json` 中注册本地 MCP 服务 `zvec_grep`（默认 `agent` 工具集、`codemode: true`）。重跑 `./install.sh` 会自动检查并升级至 `latest`（升级前停止旧 daemon 并清理旧版本目录；若 OpenCode 正在运行，需执行 `/mcps` 或 `/reload` 重连）；已有可用版本时若无法访问 registry，则输出警告并保留已安装版本继续同步其余配置。无 `AVX2` 或非 `x86_64` 环境跳过 `zvec-grep` 安装且不在 `opencode.json` 中写入该 MCP 服务。
 
@@ -14,6 +14,8 @@
 
 ```bash
 ./install.sh
+# 或显式指定规则环境片段：
+./install.sh --env host
 ```
 
 默认安装到 `~/.config/opencode/`；若设置了 `XDG_CONFIG_HOME`，则安装到 `$XDG_CONFIG_HOME/opencode/`。
@@ -21,7 +23,7 @@
 ## 内容
 
 - [配置模板](templates/opencode.json)：模型服务、同步会话压缩、工具输出上限（32 KiB）与子代理默认模型配置。
-- [全局规则](AGENTS.global.md)：安装为用户级 `AGENTS.md`，约定 Agent 的协作与工程行为。
+- [全局规则](AGENTS.global.md) + [容器环境片段](AGENTS.container.md) / [宿主机环境片段](AGENTS.host.md)：安装时按当前环境（或 `--env` / `OPENCODE_INSTALL_ENV`）拼接为用户级 `AGENTS.md`，约定通用协作、工程行为与运行环境权限边界。
 - [技能](skills/)：按任务选用的能力包，用法见各目录的 `SKILL.md`；例如 [Git 操作](skills/git/SKILL.md)、[技术写作](skills/write-docs/SKILL.md)和[独立事故审查](skills/review-incident/SKILL.md)。
 - [模型专用约束](models-md/)：由 [`config.yaml`](models-md/config.yaml) 显式映射模型模式与提示词文件；安装器原样复制目录到配置目录，不作为技能注册。
 - [cap-context 插件](plugins/cap-context.ts)：限制部分模型的上下文与输入上限。

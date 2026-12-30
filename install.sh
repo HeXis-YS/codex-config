@@ -12,14 +12,47 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$#" -ne 0 ]; then
-    if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
-        printf 'usage: %s\n' "${0##*/}"
-        printf 'Install OpenCode configuration, rules, skills, plugins, optional zvec-grep (Linux x86_64 AVX2), and Git settings.\n'
-        exit 0
+detect_install_env() {
+    if [ -n "${SANDBOX_ID:-}" ] || [ -f /.dockerenv ] || [ -f /run/.containerenv ] \
+        || { [ -r /proc/1/cgroup ] && grep -Eq '(^|/)(docker|kubepods|containerd|libpod|lxc)([-/.:]|$)' /proc/1/cgroup; }; then
+        printf 'container\n'
+    else
+        printf 'host\n'
     fi
-    die 'no profiles are supported; usage: install.sh'
+}
+
+install_env="${OPENCODE_INSTALL_ENV:-}"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --help)
+            printf 'usage: %s [--env container|host]\n' "${0##*/}"
+            printf 'Install OpenCode configuration, rules, skills, plugins, optional zvec-grep (Linux x86_64 AVX2), and Git settings.\n'
+            printf 'Selects AGENTS.container.md or AGENTS.host.md automatically unless overridden by --env or OPENCODE_INSTALL_ENV.\n'
+            exit 0
+            ;;
+        --env)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || die 'missing value for --env (expected container or host)'
+            install_env="$2"
+            shift 2
+            ;;
+        --env=*)
+            install_env="${1#--env=}"
+            [ -n "$install_env" ] || die 'missing value for --env (expected container or host)'
+            shift
+            ;;
+        *)
+            die "unsupported argument: $1 (usage: ${0##*/} [--env container|host])"
+            ;;
+    esac
+done
+
+if [ -z "$install_env" ]; then
+    install_env="$(detect_install_env)"
 fi
+case "$install_env" in
+    container|host) ;;
+    *) die "invalid environment '$install_env' (expected container or host)" ;;
+esac
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 : "${HOME:?HOME must be set}"
@@ -35,7 +68,7 @@ command -v git >/dev/null || die 'git command not found'
 target="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 skills_target="$target/skills"
 
-for source in templates/opencode.json AGENTS.global.md; do
+for source in templates/opencode.json AGENTS.global.md AGENTS.container.md AGENTS.host.md; do
     [ -f "$script_dir/$source" ] || die "missing $source"
 done
 [ -d "$script_dir/models-md" ] || die 'missing models-md'
@@ -388,7 +421,15 @@ if "$zvec_grep_ready"; then
 else
     install -m 0600 "$script_dir/templates/opencode.json" "$config"
 fi
-install -m 0644 "$script_dir/AGENTS.global.md" "$target/AGENTS.md"
+agents_tmp="$(mktemp "$target/.AGENTS.md.XXXXXX")"
+cleanup_paths+=("$agents_tmp")
+{
+    cat "$script_dir/AGENTS.global.md"
+    printf '\n'
+    cat "$script_dir/AGENTS.$install_env.md"
+} > "$agents_tmp"
+install -m 0644 "$agents_tmp" "$target/AGENTS.md"
+rm -f -- "$agents_tmp"
 # Model instructions and their explicit mapping mirror the models-md layout in
 # the config directory; the local plugin reads them on each request and never
 # registers them as skills.
@@ -448,4 +489,4 @@ for git_ignore_path in "$HOME/.gitignore_global" "$HOME/.gitignore_template"; do
         printf '%s\n' "$entry" >> "$git_ignore_path"
     done
 done
-printf 'Installed OpenCode configuration, rules, and plugins to %s\n' "$target"
+printf 'Installed OpenCode configuration, rules (%s), and plugins to %s\n' "$install_env" "$target"

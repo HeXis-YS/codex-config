@@ -45,12 +45,31 @@ run_install() {
     if [ -n "${TEST_ZG_REGISTRY:-}" ]; then
         options+=(--setenv ZVEC_GREP_NPM_REGISTRY "$TEST_ZG_REGISTRY")
     fi
+    options+=(--setenv SANDBOX_ID "${TEST_SANDBOX_ID:-}")
+    options+=(--setenv OPENCODE_INSTALL_ENV "${TEST_OPENCODE_INSTALL_ENV:-}")
     sudo -n "${sandbox[@]}" --ro-bind "$cpuinfo" /proc/cpuinfo \
         --setenv HOME "$home" --setenv XDG_CONFIG_HOME "$config_home" \
         --setenv LC_ALL C --setenv PATH "$PATH" "${options[@]}" \
         -- /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups \
         /bin/bash "$root/install.sh" "$@"
 }
+
+assert_agents_md() {
+    local env_kind="$1" actual="$2"
+    local expected="$tmp/expected-agents-$env_kind.md"
+    {
+        cat "$root/AGENTS.global.md"
+        printf '\n'
+        cat "$root/AGENTS.$env_kind.md"
+    } > "$expected"
+    cmp "$expected" "$actual"
+}
+
+auto_expected_env='host'
+if sudo -n "${sandbox[@]}" -- /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups \
+    /bin/sh -c 'test -r /proc/1/cgroup && grep -Eq "(^|/)(docker|kubepods|containerd|libpod|lxc)([-/.:]|$)" /proc/1/cgroup'; then
+    auto_expected_env='container'
+fi
 
 home="$tmp/home"
 mkdir -p "$home/.codex" "$home/.config/opencode/skills/personal"
@@ -86,7 +105,10 @@ grep -Fq 'Skipping zvec-grep installation (requires Linux x86_64 with AVX2).' "$
 [ ! -e "$home/.local/bin/zg" ]
 [ ! -e "$home/.zvec-grep" ]
 target="$home/.config/opencode"
-cmp "$root/AGENTS.global.md" "$target/AGENTS.md"
+assert_agents_md "$auto_expected_env" "$target/AGENTS.md"
+[ ! -e "$target/docs" ]
+[ ! -e "$target/AGENTS.container.md" ]
+[ ! -e "$target/AGENTS.host.md" ]
 for skill in "$root"/skills/*; do
     diff -r "$skill" "$target/skills/${skill##*/}"
 done
@@ -149,8 +171,30 @@ fresh_home="$tmp/fresh-home"
 mkdir -p "$tmp/fresh-config" "$fresh_home"
 run_install "$fresh_home" "$tmp/fresh-config" legacy
 cmp "$root/templates/opencode.json" "$tmp/fresh-config/opencode/opencode.json"
-cmp "$root/AGENTS.global.md" "$tmp/fresh-config/opencode/AGENTS.md"
+assert_agents_md "$auto_expected_env" "$tmp/fresh-config/opencode/AGENTS.md"
+# Explicit environment overrides and SANDBOX_ID container detection.
+run_install "$fresh_home" "$tmp/fresh-config" legacy --env host >/dev/null
+assert_agents_md host "$tmp/fresh-config/opencode/AGENTS.md"
+grep -Fq '## 12. 运行环境与权限边界（宿主机）' "$tmp/fresh-config/opencode/AGENTS.md"
+run_install "$fresh_home" "$tmp/fresh-config" legacy --env=container >/dev/null
+assert_agents_md container "$tmp/fresh-config/opencode/AGENTS.md"
+grep -Fq '## 12. 运行环境与权限边界（容器 / 隔离沙箱）' "$tmp/fresh-config/opencode/AGENTS.md"
+TEST_OPENCODE_INSTALL_ENV=host run_install "$fresh_home" "$tmp/fresh-config" legacy >/dev/null
+assert_agents_md host "$tmp/fresh-config/opencode/AGENTS.md"
+TEST_OPENCODE_INSTALL_ENV=container run_install "$fresh_home" "$tmp/fresh-config" legacy --env host >/dev/null
+assert_agents_md host "$tmp/fresh-config/opencode/AGENTS.md"
+TEST_SANDBOX_ID=sbx-verify run_install "$fresh_home" "$tmp/fresh-config" legacy >/dev/null
+assert_agents_md container "$tmp/fresh-config/opencode/AGENTS.md"
+if run_install "$fresh_home" "$tmp/fresh-config" legacy --env invalid > /dev/null 2>&1; then
+    printf 'invalid --env option unexpectedly accepted\n' >&2
+    exit 1
+fi
+if TEST_OPENCODE_INSTALL_ENV=invalid run_install "$fresh_home" "$tmp/fresh-config" legacy > /dev/null 2>&1; then
+    printf 'invalid OPENCODE_INSTALL_ENV unexpectedly accepted\n' >&2
+    exit 1
+fi
 [ ! -e "$tmp/fresh-config/opencode/plugins/adopt-catalog.ts" ]
+cmp "$root/plugins/credentials.ts" "$tmp/fresh-config/opencode/plugins/credentials.ts"
 cmp "$root/plugins/models-md.ts" "$tmp/fresh-config/opencode/plugins/models-md.ts"
 cmp "$root/models-md/config.yaml" "$tmp/fresh-config/opencode/models-md/config.yaml"
 diff -r "$root/plugins/orchestrator" "$tmp/fresh-config/opencode/plugins/orchestrator"
@@ -172,7 +216,7 @@ if run_install "$home" "$home/.config" legacy --profile highgo > /dev/null 2>&1;
     printf 'legacy --profile option unexpectedly accepted\n' >&2
     exit 1
 fi
-cmp "$root/AGENTS.global.md" "$target/AGENTS.md"
+assert_agents_md "$auto_expected_env" "$target/AGENTS.md"
 printf 'OpenCode non-AVX2 installation checks passed.\n'
 
 denied_home="$tmp/denied-home"
