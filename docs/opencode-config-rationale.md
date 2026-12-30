@@ -351,3 +351,28 @@
 
 - **统一完整安装入口**：移除 `install.sh` 中的 `container` / `manage_skills` 判断、`findmnt` 依赖以及 `~/.local/state/sandboxes/sandboxes/agent-skills` 路径分支；无论在何种环境执行，均直接向 `${XDG_CONFIG_HOME:-$HOME/.config}/opencode` 安装配置、规则、技能（保留既有的旧技能目录清理逻辑）、插件、模型专用约束、可选 `zvec-grep` MCP 及 Git 全局配置。
 - **代价与重评条件**：不再支持宿主机单独发布共享技能供容器只读挂载，且不再依赖 `findmnt` 区分只读挂载与普通权限错误（不可写 `$target/skills` 将直接报错失败）。若未来重新启用共享只读技能挂载，再根据新挂载方案重新评估安装边界。
+
+## 将 `credentials.yaml` 扩展为裸机单一凭据真源（2026-12-30）
+
+对应制品：[`plugins/credentials.ts`](../plugins/credentials.ts)、[`plugins/user-sanity/server.ts`](../plugins/user-sanity/server.ts)、[`templates/opencode.json`](../templates/opencode.json)、[`README.md`](../README.md)、[`scripts/verify-credentials.test.ts`](../scripts/verify-credentials.test.ts) 与 [`scripts/verify-user-sanity.test.ts`](../scripts/verify-user-sanity.test.ts)。
+
+### 事实与来源
+
+- 此前 [`templates/opencode.json`](../templates/opencode.json) 依赖容器宿主机沙箱代理对 `sbx-cs-*` 占位符做 MITM 凭据代换，且对 `openai`、`anthropic`、`google`、`deepseek`、`vti` 显式设置了 `"env": []`；在裸机（非容器）运行时既无沙箱代理代换 `sbx-cs-*`，而若改用环境变量则会直接继承进 `shell` 工具子进程并暴露给 Agent。
+- OpenCode V2 服务端插件（[Server Plugins](https://opencode.ai/docs/build/plugins/server)）提供 `session.hook("prompt")`（在入库与附件/技能解析前拦截改写用户输入文本并更新 `mention` 偏移，且不作用于 `!shell` 控制消息）、`session.hook("http.request")`（覆盖 `primary`、`compaction`、`title`、`generate` 全部会话请求）与 `session.hook("experimental.ws.handshake")`。
+- 若单独使用 `opencode auth` 或环境变量管请求鉴权、再在 `credentials.yaml` 重复维护一份脱敏映射，密钥轮换与配置会明显繁琐；同时在每条凭据仅含 `value`/`placeholder` 时要求唯一起名也会增加维护负担（YAML 列表 + `#` 注释更直接）。
+
+### 决策、取舍与边界
+
+- **改用 YAML 列表格式替代唯一键名映射**：[`plugins/credentials.ts`](../plugins/credentials.ts) 与 [`plugins/user-sanity/server.ts`](../plugins/user-sanity/server.ts) 统一将 `credentials.yaml` 解析为 `- { value, placeholder }` 列表（用 YAML `#` 注释充当标记，不再要求每条凭据起唯一键名），按用户选择不保留旧字典格式兼容层（非列表结构报错 fail-close/跳过）。
+- **在 `credentials.ts` 增加用户输入脱敏与请求出口凭据替换，使 `credentials.yaml` 成为单一真源**：
+  - **输入处脱敏（`ctx.session.hook("prompt")`）优于在 `http.request` 改写请求体**：用户输入进入会话收件箱前即把裸 `value` 脱敏为 `placeholder`（同步按偏移量调整或清理重叠的 `files`/`agents` mention 区间），使真实密钥不落入会话数据库、后续 `primary`/`compaction`/`title`/`generate` 均天然只见 `placeholder`、同时保护不走 `http.request` 钩子的 `user-sanity` Jev 请求与 Prompt Cache 前缀稳定，且保持 `http.request` 对大模型/多模态请求体的零拷贝直通（避免每轮全量解析请求体）；已知未覆盖边界是绕过 `prompt` 钩子的消息类型（如 `!shell` 控制消息或直接附带的本地文件内容）。
+  - **请求出口注入（`http.request` 与 `experimental.ws.handshake`）**：仅在请求头与 URL 查询参数（如 `?key=`）中按 `placeholder` 长度降序将 `placeholder` 替换为 `value`，绝不替换请求体，确保已脱敏上下文不会还原泄露。未配置 `credentials.yaml` 时直接返回，保持沙箱代理下 `sbx-cs-*` 原样透传。
+- **补充 `openrouter` 占位符并保留兼容优先级**：在 [`templates/opencode.json`](../templates/opencode.json) 中新增 `providers.openrouter.settings.apiKey = "sbx-cs-openrouter"`，但保留 `openrouter` 默认 `env` 行为（不写 `"env": []`），使仍通过环境变量注入 `OPENROUTER_API_KEY` 的沙箱与不设环境变量、走 `credentials.yaml` 的裸机同时兼容；保留现有 `openai`/`anthropic`/`google`/`vti` 的中转 `baseURL`。
+- **`user-sanity` 同步兼容 `credentials.yaml`**：[`plugins/user-sanity/server.ts`](../plugins/user-sanity/server.ts) 新增 `resolveOpenRouterApiKey()`（不引入额外跨插件文件依赖，保持 `["node:fs", "node:os", "node:path", "@opencode/plugin", "./rpc"]` 零外部导入约束）：优先使用非空的 `OPENROUTER_API_KEY`（若其值正好等于 `credentials.yaml` 中的某个 `placeholder`，则解引用为对应 `value`），未设置环境变量时自动从 `credentials.yaml` 查找 `placeholder === "sbx-cs-openrouter"` 的条目，无需在裸机把真实 OpenRouter Key 写入环境变量。
+- **适用边界与重评条件**：与 `credentials.ts` 既有威胁模型一致，本方案防的是凭据进入环境变量及随用户输入、工具输出和模型上下文误泄露，不防同操作系统用户权限下通过 `shell` 主动读取 `credentials.yaml`；若启用 WebSocket 通道且依赖实时请求，另须确认 `experimental.ws.handshake` 与上游行为（OpenCode V2 文档指出注册 `http.request` 钩子的插件相关路由会保持 HTTP 传输）。若未来发现 `!shell` 或直接文件附件裸密钥漏出成为实际痛点、或需隔离不可信代码执行或改用官方直连端点，再分别评估补充 `http.request` 轻量兜底、本机代理隔离或调整 `templates/opencode.json` 中的 `baseURL`。
+
+### 复核与验证边界
+
+- **已验证项**：`bun test scripts/verify-credentials.test.ts` 验证 YAML 列表解析（拒绝旧字典格式）、`prompt` 输入脱敏及 `mention` 偏移调整、HTTP 请求头/URL 查询参数替换与请求体保留、`experimental.ws.handshake` 纯函数单测，以及无 `OPENROUTER_API_KEY` 环境变量的隔离 `opencode v2.7.0` 服务端下，由单一 `credentials.yaml` 完成用户消息入库前脱敏、`vti` / `openrouter` 请求鉴权、`shell` 工具前后还原与脱敏、以及 `user-sanity` Jev 鉴权（确认 Jev 请求体亦无裸密钥）。
+- **未验证项**：未针对真实远端 WebSocket provider 端点执行 `experimental.ws.handshake` 实网抓包验证，也未在真实线上账号上调用真实 API 端点。

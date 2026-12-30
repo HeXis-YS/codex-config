@@ -13,6 +13,7 @@ export { isValidSnapshot }
 
 export const DEFAULT_JEV_ENDPOINT = "https://openrouter.ai/api/alpha/decisions"
 export const DEFAULT_JEV_MODEL = "typesafe/jev-1.14"
+export const OPENROUTER_PLACEHOLDER = "sbx-cs-openrouter"
 export const DEFAULT_TIMEOUT_MS = 1500
 export const MAX_TRAJECTORY = 5
 const MAX_HISTORY_MESSAGES = 6
@@ -102,6 +103,54 @@ export function userSanityDir(): string {
 
 export function userSanityProfilePath(): string {
   return join(userSanityDir(), "profile.md")
+}
+
+export function resolveOpenRouterApiKey(options?: {
+  env?: Record<string, string | undefined>
+  credentialsFile?: string
+}): string | undefined {
+  const env = options?.env ?? process.env
+  const envKey = env.OPENROUTER_API_KEY?.trim()
+  const credPath =
+    options?.credentialsFile ??
+    join(env.XDG_CONFIG_HOME ?? join(env.HOME ?? homedir(), ".config"), "opencode", "credentials.yaml")
+
+  const entries: Array<{ value: string; placeholder: string }> = []
+  if (existsSync(credPath)) {
+    try {
+      const parsed: unknown = Bun.YAML.parse(readFileSync(credPath, "utf8"))
+      if (Array.isArray(parsed)) {
+        for (const raw of parsed) {
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue
+          const { value, placeholder } = raw as { value?: unknown; placeholder?: unknown }
+          if (
+            typeof value === "string" &&
+            value.length > 0 &&
+            typeof placeholder === "string" &&
+            placeholder.length > 0 &&
+            value !== placeholder
+          ) {
+            entries.push({ value, placeholder })
+          }
+        }
+      } else if (parsed !== null && parsed !== undefined) {
+        console.error(
+          `[user-sanity] failed to load credentials ${credPath}: expected a YAML list of { value, placeholder } entries`,
+        )
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error(`[user-sanity] failed to load credentials ${credPath}: ${message}`)
+    }
+  }
+
+  if (envKey) {
+    const matched = entries.find((entry) => entry.placeholder === envKey)
+    return matched ? matched.value : envKey
+  }
+
+  const byPlaceholder = entries.find((entry) => entry.placeholder === OPENROUTER_PLACEHOLDER)
+  return byPlaceholder?.value
 }
 
 export function loadUserProfile(path = userSanityProfilePath()): string | undefined {
@@ -478,7 +527,7 @@ export default Plugin.define({
       const session = await ctx.session.get({ sessionID: event.sessionID })
       if (session.parentID) return
 
-      const apiKey = process.env.OPENROUTER_API_KEY?.trim()
+      const apiKey = resolveOpenRouterApiKey()
       const userProfile = loadUserProfile()
       const systemContext = formatSystemContext({
         includeInfo: Boolean(apiKey),
@@ -539,7 +588,9 @@ export default Plugin.define({
           if (!apiKey) {
             if (!missingKeyWarned) {
               missingKeyWarned = true
-              console.error("[user-sanity] OPENROUTER_API_KEY is not set; skipping Jev evaluation")
+              console.error(
+                "[user-sanity] OpenRouter API key is not configured (OPENROUTER_API_KEY or credentials.yaml); skipping Jev evaluation",
+              )
             }
             return { extracted, blocksByKey: storedBlocks }
           }

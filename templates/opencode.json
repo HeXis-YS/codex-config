@@ -53,6 +53,11 @@
       },
       "env": []
     },
+    "openrouter": {
+      "settings": {
+        "apiKey": "sbx-cs-openrouter"
+      }
+    },
     "vti": {
       "name": "VTI",
       "package": "@opencode/ai/providers/openai-compatible",

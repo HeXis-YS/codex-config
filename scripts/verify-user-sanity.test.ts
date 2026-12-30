@@ -257,6 +257,31 @@ test("pure helpers extract sliding window, cache profile by mtime, parse Jev, an
   expect(withSkill.latestUser?.text).toContain("[invoked skill: correct-course]")
   expect(withSkill.latestUser?.text).toContain("为什么不加载 @write-prompt ？")
   expect(withSkill.latestUser?.text).not.toContain("xxxx")
+
+  // 9. resolveOpenRouterApiKey supports OPENROUTER_API_KEY and list-based credentials.yaml fallback.
+  const credFile = join(run, "unit-credentials.yaml")
+  expect(mod.resolveOpenRouterApiKey({ env: {}, credentialsFile: credFile })).toBeUndefined()
+  writeFileSync(
+    credFile,
+    [
+      "# OpenRouter",
+      "- value: sk-or-from-yaml",
+      "  placeholder: sbx-cs-openrouter",
+      "# Other",
+      "- value: sk-other",
+      "  placeholder: sbx-cs-other",
+    ].join("\n"),
+  )
+  expect(mod.resolveOpenRouterApiKey({ env: {}, credentialsFile: credFile })).toBe("sk-or-from-yaml")
+  expect(
+    mod.resolveOpenRouterApiKey({ env: { OPENROUTER_API_KEY: "sbx-cs-openrouter" }, credentialsFile: credFile }),
+  ).toBe("sk-or-from-yaml")
+  expect(mod.resolveOpenRouterApiKey({ env: { OPENROUTER_API_KEY: "sk-or-env" }, credentialsFile: credFile })).toBe(
+    "sk-or-env",
+  )
+  // Legacy object mapping format is rejected (returns undefined when env is unset).
+  writeFileSync(credFile, "openrouter:\n  value: sk-or-by-name\n  placeholder: sbx-cs-openrouter\n")
+  expect(mod.resolveOpenRouterApiKey({ env: {}, credentialsFile: credFile })).toBeUndefined()
 })
 
 test("user-sanity plugin evaluates via OpenRouter Jev, deduplicates tool loops, isolates subagents, and updates TUI sidebar", async () => {
