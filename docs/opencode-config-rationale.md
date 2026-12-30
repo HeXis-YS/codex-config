@@ -337,3 +337,17 @@
 - **迁移默认子代理与指挥者推荐模型**：`explore` 与 `general` 默认设为 `openrouter/deepseek/deepseek-v4.1-flash-1214#max`；[`plugins/orchestrator/prompt.ts`](../plugins/orchestrator/prompt.ts) 将子代理推荐模型改为在 `openrouter/deepseek/deepseek-v4.1-flash-1214#max`（默认）与 `vti/kimi-k3.2-flash#max`（需要更强能力或处理复杂任务时）之间由指挥者自主选择，用户显式指定时以其指定为准。
 - **同步 `deepseek-fallback` 回退目标**：将 [`plugins/deepseek-fallback/server.ts`](../plugins/deepseek-fallback/server.ts) 的 `FALLBACK_MODEL` 从 `openrouter/deepseek/deepseek-v4.1-flash-1017` 更新为 `openrouter/deepseek/deepseek-v4.1-flash-1214`，与当前 `opencode/deepseek-v4.1-flash-free` 上游版本保持一致。
 - **适用边界与重评条件**：`openrouter/*` 默认模型及回退依赖宿主环境配置可用的 OpenRouter 凭据；若未来 OpenRouter 再次升级 `deepseek-v4.1-flash` 版本号或 `vti/kimi-k3.2-flash` / `deepseek-v4.1-flash-1214` 的可用性与性价比变化，再调整对应模型配置与回退目标。
+
+## 移除宿主机共享技能分发与只读挂载检测（2026-12-30）
+
+对应制品：[`install.sh`](../install.sh)、[`scripts/verify-opencode-install.sh`](../scripts/verify-opencode-install.sh)、[`README.md`](../README.md) 与 [`AGENTS.md`](../AGENTS.md)。
+
+### 事实与来源
+
+- 此前 `install.sh` 通过 `SANDBOX_ID`、`/.dockerenv`、`/run/.containerenv` 和 `/proc/1/cgroup` 区分宿主机与容器：宿主机分支仅将技能复制到 `~/.local/state/sandboxes/sandboxes/agent-skills`，容器分支借助 `findmnt` 检查 `$target/skills` 是否为只读挂载以跳过本地技能安装。
+- 用户确认不再使用宿主机共享只读技能挂载方式，并要求将宿主机分支与 `findmnt` 只读挂载检测一并清理。
+
+### 决策、取舍与边界
+
+- **统一完整安装入口**：移除 `install.sh` 中的 `container` / `manage_skills` 判断、`findmnt` 依赖以及 `~/.local/state/sandboxes/sandboxes/agent-skills` 路径分支；无论在何种环境执行，均直接向 `${XDG_CONFIG_HOME:-$HOME/.config}/opencode` 安装配置、规则、技能（保留既有的旧技能目录清理逻辑）、插件、模型专用约束、可选 `zvec-grep` MCP 及 Git 全局配置。
+- **代价与重评条件**：不再支持宿主机单独发布共享技能供容器只读挂载，且不再依赖 `findmnt` 区分只读挂载与普通权限错误（不可写 `$target/skills` 将直接报错失败）。若未来重新启用共享只读技能挂载，再根据新挂载方案重新评估安装边界。

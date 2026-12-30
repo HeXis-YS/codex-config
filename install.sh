@@ -15,9 +15,7 @@ trap cleanup EXIT
 if [ "$#" -ne 0 ]; then
     if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
         printf 'usage: %s\n' "${0##*/}"
-        printf 'Host: install shared skills to ~/.local/state/sandboxes/sandboxes/agent-skills.\n'
-        printf 'Container: install OpenCode configuration, rules, plugins, optional zvec-grep (Linux x86_64 AVX2), and Git settings.\n'
-        printf 'Container skills are installed unless their filesystem is mounted read-only.\n'
+        printf 'Install OpenCode configuration, rules, skills, plugins, optional zvec-grep (Linux x86_64 AVX2), and Git settings.\n'
         exit 0
     fi
     die 'no profiles are supported; usage: install.sh'
@@ -25,68 +23,45 @@ fi
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 : "${HOME:?HOME must be set}"
-container=false
-if [ -n "${SANDBOX_ID:-}" ] || [ -f /.dockerenv ] || [ -f /run/.containerenv ] \
-    || grep -Eq '(^|/)(docker|kubepods|containerd|libpod|lxc)([-/.:]|$)' /proc/1/cgroup; then
-    container=true
-fi
 
-manage_skills=true
-if "$container"; then
-    if ! command -v opencode >/dev/null; then
-        command -v curl >/dev/null || die 'curl command not found'
-        curl -fsSL https://opencode.ai/v2/install | bash
-        PATH="$HOME/.opencode/bin:$PATH"
-        export PATH
-        command -v opencode >/dev/null || die 'opencode installation failed'
-    fi
-    command -v git >/dev/null || die 'git command not found'
-    command -v findmnt >/dev/null || die 'findmnt command not found'
-    target="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-    skills_target="$target/skills"
-    # Check mount flags, not permissions: an unwritable local directory is an error.
-    mount_path="$skills_target"
-    while [ ! -e "$mount_path" ]; do
-        mount_path="$(dirname -- "$mount_path")"
-    done
-    mount_options="$(findmnt -n -o VFS-OPTIONS -T "$mount_path")" \
-        || die "could not inspect mount for $skills_target"
-    case ",$mount_options," in
-        *,ro,*) manage_skills=false ;;
-    esac
-
-    for source in templates/opencode.json AGENTS.global.md; do
-        [ -f "$script_dir/$source" ] || die "missing $source"
-    done
-    [ -d "$script_dir/models-md" ] || die 'missing models-md'
-    [ -f "$script_dir/models-md/config.yaml" ] || die 'missing models-md/config.yaml'
-    for plugin_file in plugins/cap-context.ts \
-        plugins/credentials.ts plugins/models-md.ts \
-        plugins/compaction-prompt/package.json plugins/compaction-prompt/server.ts \
-        plugins/compaction-prompt/first.md plugins/compaction-prompt/update.md \
-        plugins/compaction-prompt/shared.md \
-        plugins/orchestrator/package.json plugins/orchestrator/prompt.ts \
-        plugins/orchestrator/rpc.ts plugins/orchestrator/server.ts plugins/orchestrator/tui.ts \
-        plugins/deepseek-fallback/package.json plugins/deepseek-fallback/rpc.ts \
-        plugins/deepseek-fallback/server.ts plugins/deepseek-fallback/tui.ts \
-        plugins/user-sanity/package.json plugins/user-sanity/rpc.ts \
-        plugins/user-sanity/server.ts plugins/user-sanity/tui.tsx \
-        plugins/user-sanity/profile.md; do
-        [ -f "$script_dir/$plugin_file" ] || die "missing $plugin_file"
-    done
-else
-    skills_target="$HOME/.local/state/sandboxes/sandboxes/agent-skills"
+if ! command -v opencode >/dev/null; then
+    command -v curl >/dev/null || die 'curl command not found'
+    curl -fsSL https://opencode.ai/v2/install | bash
+    PATH="$HOME/.opencode/bin:$PATH"
+    export PATH
+    command -v opencode >/dev/null || die 'opencode installation failed'
 fi
+command -v git >/dev/null || die 'git command not found'
+target="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+skills_target="$target/skills"
 
-if "$manage_skills"; then
-    shopt -s nullglob
-    skills=("$script_dir"/skills/*)
-    shopt -u nullglob
-    [ "${#skills[@]}" -gt 0 ] || die 'no skills found'
-    for skill in "${skills[@]}"; do
-        [ -f "$skill/SKILL.md" ] || die "missing SKILL.md in $skill"
-    done
-fi
+for source in templates/opencode.json AGENTS.global.md; do
+    [ -f "$script_dir/$source" ] || die "missing $source"
+done
+[ -d "$script_dir/models-md" ] || die 'missing models-md'
+[ -f "$script_dir/models-md/config.yaml" ] || die 'missing models-md/config.yaml'
+for plugin_file in plugins/cap-context.ts \
+    plugins/credentials.ts plugins/models-md.ts \
+    plugins/compaction-prompt/package.json plugins/compaction-prompt/server.ts \
+    plugins/compaction-prompt/first.md plugins/compaction-prompt/update.md \
+    plugins/compaction-prompt/shared.md \
+    plugins/orchestrator/package.json plugins/orchestrator/prompt.ts \
+    plugins/orchestrator/rpc.ts plugins/orchestrator/server.ts plugins/orchestrator/tui.ts \
+    plugins/deepseek-fallback/package.json plugins/deepseek-fallback/rpc.ts \
+    plugins/deepseek-fallback/server.ts plugins/deepseek-fallback/tui.ts \
+    plugins/user-sanity/package.json plugins/user-sanity/rpc.ts \
+    plugins/user-sanity/server.ts plugins/user-sanity/tui.tsx \
+    plugins/user-sanity/profile.md; do
+    [ -f "$script_dir/$plugin_file" ] || die "missing $plugin_file"
+done
+
+shopt -s nullglob
+skills=("$script_dir"/skills/*)
+shopt -u nullglob
+[ "${#skills[@]}" -gt 0 ] || die 'no skills found'
+for skill in "${skills[@]}"; do
+    [ -f "$skill/SKILL.md" ] || die "missing SKILL.md in $skill"
+done
 
 install_skills() {
     mkdir -p "$skills_target"
@@ -110,11 +85,6 @@ install_skills() {
     done
     printf 'Installed skills to %s\n' "$skills_target"
 }
-
-if ! "$container"; then
-    install_skills
-    exit 0
-fi
 
 has_x86_64_avx2() {
     [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || return 1
@@ -431,23 +401,7 @@ fi
 rm -f -- "$target/models-md/references/verification.md" "$target/models-md/gpt.md"
 rmdir --ignore-fail-on-non-empty -- "$target/models-md/references" 2>/dev/null || true
 cp -a "$script_dir/models-md/." "$target/models-md/"
-if "$manage_skills"; then
-    install_skills
-else
-    # A read-only mount may predate the move to models-md; only the host can
-    # remove those copies, and until then they would also be exposed as skills.
-    stale=
-    for skill in avoid-overengineering calibrate-fable constrain-opus; do
-        if [ -e "$skills_target/$skill" ]; then
-            stale="$stale $skill"
-        fi
-    done
-    if [ -n "$stale" ]; then
-        printf 'install.sh: shared skills still contain old model skills:%s\n' "$stale" >&2
-        printf 'install.sh: run install.sh on the host to remove them.\n' >&2
-    fi
-    printf 'Shared skills at %s are mounted read-only; left unchanged.\n' "$skills_target"
-fi
+install_skills
 mkdir -p "$target/plugins"
 rm -f -- "$target/plugins/adopt-catalog.ts"
 install -m 0644 "$script_dir/plugins/cap-context.ts" "$target/plugins/cap-context.ts"

@@ -19,18 +19,9 @@ cleanup() {
     rm -rf -- "$tmp"
 }
 trap cleanup EXIT
-printf '0::/\n' > "$tmp/host-cgroup"
-printf '0::/docker/verify-install\n' > "$tmp/container-cgroup"
 printf 'processor\t: 0\nflags\t\t: fpu sse4_1 sse4_2 avx f16c\n' > "$tmp/cpuinfo-no-avx2"
 printf 'processor\t: 0\nflags\t\t: fpu sse4_1 sse4_2 avx avx2 f16c\n' > "$tmp/cpuinfo-avx2"
-host_bin="$tmp/host-bin"
-mkdir -p "$host_bin"
-# The host branch must work without OpenCode, jq, Git, or findmnt on PATH.
-for tool in bash dirname grep mkdir cp rm rmdir; do
-    ln -s "$(command -v "$tool")" "$host_bin/$tool"
-done
 
-# A minimal filesystem hides real container markers without altering the host.
 sandbox=(bwrap --die-with-parent --unshare-pid --proc /proc --dev /dev)
 for dir in /usr /bin /lib /lib64 /etc /home /tmp /opt; do
     [ ! -e "$dir" ] || sandbox+=(--ro-bind "$dir" "$dir")
@@ -42,27 +33,21 @@ sandbox+=(--ro-bind "$opencode" "$opencode")
 run_install() {
     local home="$1" config_home="$2" kind="$3"
     shift 3
-    local cgroup="$tmp/host-cgroup" cpuinfo="$tmp/cpuinfo-no-avx2" sandbox_id=''
+    local cpuinfo="$tmp/cpuinfo-no-avx2"
     local options=()
     case "$kind" in
-        host) options+=(--setenv PATH "$host_bin") ;;
-        legacy) cgroup="$tmp/container-cgroup" ;;
+        legacy) ;;
         avx2)
-            cgroup="$tmp/container-cgroup"
             cpuinfo="$tmp/cpuinfo-avx2"
-            ;;
-        shared)
-            sandbox_id=verify-install
-            options+=(--ro-bind "$tmp/shared-skills" "$config_home/opencode/skills")
             ;;
         *) printf 'unknown fixture: %s\n' "$kind" >&2; return 1 ;;
     esac
     if [ -n "${TEST_ZG_REGISTRY:-}" ]; then
         options+=(--setenv ZVEC_GREP_NPM_REGISTRY "$TEST_ZG_REGISTRY")
     fi
-    sudo -n "${sandbox[@]}" --ro-bind "$cgroup" /proc/1/cgroup --ro-bind "$cpuinfo" /proc/cpuinfo \
+    sudo -n "${sandbox[@]}" --ro-bind "$cpuinfo" /proc/cpuinfo \
         --setenv HOME "$home" --setenv XDG_CONFIG_HOME "$config_home" \
-        --setenv SANDBOX_ID "$sandbox_id" --setenv LC_ALL C --setenv PATH "$PATH" "${options[@]}" \
+        --setenv LC_ALL C --setenv PATH "$PATH" "${options[@]}" \
         -- /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups \
         /bin/bash "$root/install.sh" "$@"
 }
@@ -188,78 +173,7 @@ if run_install "$home" "$home/.config" legacy --profile highgo > /dev/null 2>&1;
     exit 1
 fi
 cmp "$root/AGENTS.global.md" "$target/AGENTS.md"
-printf 'Legacy container installation checks passed.\n'
-
-host_home="$tmp/host-home"
-host_target="$host_home/.local/state/sandboxes/sandboxes/agent-skills"
-mkdir -p "$host_target/personal" "$host_target/record-incident" "$host_target/score-incident" \
-    "$host_target/avoid-overengineering/references"
-printf 'keep\n' > "$host_target/personal/SKILL.md"
-printf 'old entrypoint\n' > "$host_target/record-incident/SKILL.md"
-printf 'old entrypoint\n' > "$host_target/score-incident/SKILL.md"
-printf 'keep\n' > "$host_target/record-incident/personal-note.md"
-printf 'old entrypoint\n' > "$host_target/avoid-overengineering/SKILL.md"
-printf 'old reference\n' > "$host_target/avoid-overengineering/references/verification.md"
-for attempt in 1 2; do
-    run_install "$host_home" "$host_home/.config" host
-    for skill in "$root"/skills/*; do
-        diff -r "$skill" "$host_target/${skill##*/}"
-    done
-done
-grep -qx keep "$host_target/personal/SKILL.md"
-grep -qx keep "$host_target/record-incident/personal-note.md"
-[ ! -e "$host_target/record-incident/SKILL.md" ]
-[ ! -e "$host_target/score-incident" ]
-[ ! -e "$host_target/avoid-overengineering" ]
-[ ! -e "$host_target/calibrate-fable" ]
-[ ! -e "$host_target/constrain-opus" ]
-[ ! -e "$host_home/.config" ]
-[ ! -e "$host_home/.gitconfig" ]
-printf 'Host skills-only installation checks passed without container dependencies.\n'
-
-cp -a "$host_target" "$tmp/shared-skills"
-cp -a "$tmp/shared-skills" "$tmp/shared-before"
-for container in first second; do
-    container_home="$tmp/$container-container"
-    container_target="$container_home/.config/opencode"
-    mkdir -p "$container_target/skills"
-    printf '{"personal":true}\n' > "$container_target/opencode.json"
-    run_install "$container_home" "$container_home/.config" shared > "$tmp/$container-output.log"
-    cat "$tmp/$container-output.log"
-    grep -Fq 'mounted read-only; left unchanged.' "$tmp/$container-output.log"
-    cmp "$root/templates/opencode.json" "$container_target/opencode.json"
-    cmp "$root/AGENTS.global.md" "$container_target/AGENTS.md"
-    [ ! -e "$container_target/plugins/adopt-catalog.ts" ]
-    cmp "$root/plugins/cap-context.ts" "$container_target/plugins/cap-context.ts"
-    cmp "$root/plugins/models-md.ts" "$container_target/plugins/models-md.ts"
-    diff -r "$root/plugins/orchestrator" "$container_target/plugins/orchestrator"
-    diff -r "$root/plugins/deepseek-fallback" "$container_target/plugins/deepseek-fallback"
-    diff -r "$root/plugins/compaction-prompt" "$container_target/plugins/compaction-prompt"
-    for user_sanity_file in package.json rpc.ts server.ts tui.tsx; do
-        cmp "$root/plugins/user-sanity/$user_sanity_file" "$container_target/plugins/user-sanity/$user_sanity_file"
-    done
-    cmp "$root/plugins/user-sanity/profile.md" "$container_target/user-sanity/profile.md"
-    # Model instructions are installed locally even when shared skills are read-only.
-    for model in gpt-6 claude-fable-5-2 claude-opus-5-5; do
-        cmp "$root/models-md/$model.md" "$container_target/models-md/$model.md"
-    done
-    cmp "$root/models-md/config.yaml" "$container_target/models-md/config.yaml"
-    # No local skills may be installed underneath the temporary read-only mount.
-    [ -z "$(ls -A "$container_target/skills")" ]
-done
-diff -r "$tmp/shared-before" "$tmp/shared-skills"
-printf 'Read-only shared skills and independent container configurations: PASS\n'
-
-# A read-only mount from an older host install must surface the stale copies.
-mkdir -p "$tmp/shared-skills/avoid-overengineering"
-printf 'old entrypoint\n' > "$tmp/shared-skills/avoid-overengineering/SKILL.md"
-stale_home="$tmp/stale-home"
-mkdir -p "$stale_home/.config/opencode/skills"
-run_install "$stale_home" "$stale_home/.config" shared > "$tmp/stale-output.log" 2>&1
-cat "$tmp/stale-output.log"
-grep -Fq 'still contain old model skills: avoid-overengineering' "$tmp/stale-output.log"
-grep -Fq 'run install.sh on the host' "$tmp/stale-output.log"
-printf 'Stale shared model skills are reported: PASS\n'
+printf 'OpenCode non-AVX2 installation checks passed.\n'
 
 denied_home="$tmp/denied-home"
 mkdir -p "$denied_home/.config/opencode/skills"
@@ -271,11 +185,7 @@ fi
 chmod 0755 "$denied_home/.config/opencode/skills"
 cat "$tmp/denied-output.log"
 grep -Fq 'Permission denied' "$tmp/denied-output.log"
-if grep -Fq 'mounted read-only; left unchanged.' "$tmp/denied-output.log"; then
-    printf 'permission error incorrectly treated as a shared mount\n' >&2
-    exit 1
-fi
-printf 'Local permission failure is not treated as a shared mount: PASS\n'
+printf 'Unwritable skills directory fails cleanly: PASS\n'
 
 # AVX2 x86_64 container scenarios: install, idempotent check, upgrade, offline
 # warning fallback, checksum fail-close, and unmanaged launcher protection.
