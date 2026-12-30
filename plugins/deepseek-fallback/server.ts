@@ -9,7 +9,7 @@ export const PRIMARY_MODEL = {
 
 export const FALLBACK_MODEL = {
   providerID: "openrouter",
-  id: "deepseek/deepseek-v4.1-flash-1017",
+  id: "deepseek/deepseek-v4.1-flash-1214",
 } as const
 
 const QUOTA_ERROR_TYPES =

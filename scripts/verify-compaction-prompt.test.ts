@@ -341,15 +341,27 @@ test("compaction-prompt replaces first, NUDGE retry, and update compaction promp
       settings: { baseURL: `http://127.0.0.1:${providerServer.port}/v1`, apiKey: "test-key" },
       env: [],
     },
-    "vti-chat": {
-      ...config.providers["vti-chat"],
+    vti: {
+      ...config.providers.vti,
       settings: { baseURL: `http://127.0.0.1:${providerServer.port}/connector/ai/v1`, apiKey: "sbx-cs-vti" },
+    },
+    openrouter: {
+      name: "Mock OpenRouter",
+      package: "@opencode/ai/providers/openai/chat",
+      settings: { baseURL: `http://127.0.0.1:${providerServer.port}/openrouter/v1`, apiKey: "test-or" },
+      env: [],
+      models: {
+        "deepseek/deepseek-v4.1-flash-1214": {
+          name: "DeepSeek V4.1 Flash 1214",
+          variants: [{ id: "max", settings: { reasoningEffort: "max" } }],
+        },
+      },
     },
   }
   config.agents = {
-    title: { model: "vti-chat/gpt-6-luna#max" },
-    compaction: { model: "vti-chat/gpt-6-luna#max" },
-    summary: { model: "vti-chat/gpt-6-luna#max" },
+    title: { model: "vti/gpt-6-luna" },
+    compaction: { model: "openrouter/deepseek/deepseek-v4.1-flash-1214#max" },
+    summary: { model: "vti/gpt-6-luna" },
   }
   writeFileSync(configPath, JSON.stringify(config, null, 2))
 

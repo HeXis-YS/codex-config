@@ -635,7 +635,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
     expect(initialA).toEqual({ sessionID: sessionA.id, enabled: false })
     const turn1 = await runTurn(sessionA.id, "Turn 1 default off")
     expect(turn1.primarySystem).not.toContain("## 指挥者模式")
-    expect(turn1.primarySystem).not.toContain("glm-5.3-flash")
+    expect(turn1.primarySystem).not.toContain("kimi-k3.2-flash")
     expect(turn1.toolNames).not.toContain("orchestrator_interrupt")
     expect(turn1.subagentHasTimeoutSec).toBe(false)
 
@@ -681,7 +681,7 @@ test("orchestrator plugin toggles per-session prompt injection while isolating o
     expect(childStatus).toEqual({ sessionID: sessionA.id, enabled: true })
     const turnChild = await runTurn(childA.id, "Subagent worker task")
     expect(turnChild.primarySystem).not.toContain("## 指挥者模式")
-    expect(turnChild.primarySystem).not.toContain("glm-5.3-flash")
+    expect(turnChild.primarySystem).not.toContain("kimi-k3.2-flash")
     expect(turnChild.toolNames).not.toContain("orchestrator_interrupt")
     expect(turnChild.subagentHasTimeoutSec).toBe(false)
 

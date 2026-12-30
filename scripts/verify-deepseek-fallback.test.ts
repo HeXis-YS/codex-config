@@ -369,7 +369,7 @@ test("deepseek-fallback switches free DeepSeek in-place without parent error not
           }
           return chatTextResponse(body.model, "GLM_AUDIT_COMPLETED", body.stream)
         }
-        if (body.model === "deepseek/deepseek-v4.1-flash-1017") {
+        if (body.model === "deepseek/deepseek-v4.1-flash-1214") {
           return chatTextResponse(body.model, "RECOVERED_ON_OPENROUTER_DEEPSEEK", body.stream)
         }
       }
@@ -398,7 +398,7 @@ test("deepseek-fallback switches free DeepSeek in-place without parent error not
       settings: { baseURL: `http://127.0.0.1:${providerServer.port}/openrouter/v1`, apiKey: "test-or" },
       env: [],
       models: {
-        "deepseek/deepseek-v4.1-flash-1017": { name: "DeepSeek V4.1 Flash 1017" },
+        "deepseek/deepseek-v4.1-flash-1214": { name: "DeepSeek V4.1 Flash 1214" },
         "z-ai/glm-5.3-flash": { name: "GLM 5.3 Flash" },
       },
     },
@@ -560,7 +560,7 @@ test("deepseek-fallback switches free DeepSeek in-place without parent error not
     await Bun.sleep(150)
 
     // 1. Background general subagent (using default opencode/deepseek-v4.1-flash-free) hits 429 FreeUsageLimitError
-    //    and switches in-place to openrouter/deepseek/deepseek-v4.1-flash-1017 without parent error notification.
+    //    and switches in-place to openrouter/deepseek/deepseek-v4.1-flash-1214 without parent error notification.
     const parent1 = (
       await api<{ data: { id: string } }>("POST", "/api/session", {
         location: { directory: project },
@@ -596,7 +596,7 @@ test("deepseek-fallback switches free DeepSeek in-place without parent error not
     )
     expect(subagentPrimaryCalls.map((item) => `${item.provider}/${item.model}`)).toEqual([
       "opencode/deepseek-v4.1-flash-free",
-      "openrouter/deepseek/deepseek-v4.1-flash-1017",
+      "openrouter/deepseek/deepseek-v4.1-flash-1214",
     ])
 
     // Wait briefly for SSE delivery to TUI listener.
@@ -605,7 +605,7 @@ test("deepseek-fallback switches free DeepSeek in-place without parent error not
     expect(toasts[0]?.variant).toBe("warning")
     expect(toasts[0]?.title).toBe("免费额度不足，已切换备用模型")
     expect(toasts[0]?.message).toContain(
-      "opencode/deepseek-v4.1-flash-free → openrouter/deepseek/deepseek-v4.1-flash-1017",
+      "opencode/deepseek-v4.1-flash-free → openrouter/deepseek/deepseek-v4.1-flash-1214",
     )
     expect(toasts[0]?.message).toContain("Free usage limit reached.")
     expect(toasts[0]?.message).toContain("预计 14小时54分 后重置（")
@@ -623,11 +623,11 @@ test("deepseek-fallback switches free DeepSeek in-place without parent error not
     expect(childSession.parentID).toBe(parent1.id)
     expect(childSession.model).toMatchObject({
       providerID: "openrouter",
-      id: "deepseek/deepseek-v4.1-flash-1017",
+      id: "deepseek/deepseek-v4.1-flash-1214",
     })
 
     // 2. Audit subagent explicitly requesting openrouter/z-ai/glm-5.3-flash hits 429 rate-limit:
-    //    must NOT switch to deepseek-v4.1-flash-1017 or emit fallback toast.
+    //    must NOT switch to deepseek-v4.1-flash-1214 or emit fallback toast.
     const parent2 = (
       await api<{ data: { id: string } }>("POST", "/api/session", {
         location: { directory: project },
@@ -689,7 +689,7 @@ test("deepseek-fallback switches free DeepSeek in-place without parent error not
       .filter((item) => JSON.stringify(item.messages).includes("MAIN_QUOTA_402_TASK") && item.provider !== "mock")
     expect(calls402.map((item) => `${item.provider}/${item.model}`)).toEqual([
       "opencode/deepseek-v4.1-flash-free",
-      "openrouter/deepseek/deepseek-v4.1-flash-1017",
+      "openrouter/deepseek/deepseek-v4.1-flash-1214",
     ])
     for (let i = 0; i < 30 && toasts.length < 2; i++) await Bun.sleep(50)
     expect(toasts.length).toBe(2)
@@ -710,7 +710,7 @@ test("deepseek-fallback switches free DeepSeek in-place without parent error not
       .filter((item) => JSON.stringify(item.messages).includes("SECOND_DAY_QUOTA_TASK") && item.provider !== "mock")
     expect(callsSecondDay.map((item) => `${item.provider}/${item.model}`)).toEqual([
       "opencode/deepseek-v4.1-flash-free",
-      "openrouter/deepseek/deepseek-v4.1-flash-1017",
+      "openrouter/deepseek/deepseek-v4.1-flash-1214",
     ])
     for (let i = 0; i < 30 && toasts.length < 3; i++) await Bun.sleep(50)
     expect(toasts.length).toBe(3)
@@ -724,7 +724,7 @@ test("deepseek-fallback switches free DeepSeek in-place without parent error not
           data: {
             sessionID: mainSession.id,
             from: "opencode/deepseek-v4.1-flash-free",
-            to: "openrouter/deepseek/deepseek-v4.1-flash-1017",
+            to: "openrouter/deepseek/deepseek-v4.1-flash-1214",
             reason: "other project",
           },
         },

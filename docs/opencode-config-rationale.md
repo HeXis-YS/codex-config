@@ -321,3 +321,19 @@
   - `gpt-6-luna` 与 `gpt-6.3-astra` 显式设为 `@opencode/ai/providers/openai/responses`，显式设置 `freeform: []` 以避免 VTI `/v1/responses` 收到 `type="custom"` 工具；VTI 无 272K 以上阶梯计费，保留原生 `context: 1050000` 与 `output: 128000`，仅统一设置 `input: 272000`。
   - `grok-4.7`、`grok-4.5`、`grok-4.3`、`kimi-k3.2-flash` 继承 `vti` 顶层的 `@opencode/ai/providers/openai-compatible`，显式补齐 `name`、`capabilities`、`limit`（`context`/`output` 取自 OpenRouter `/api/v1/models`：`500000`/`450000`、`500000`/`450000`、`1000000`/`900000`、`1048576`/`943718`，并统一显式设置 `input: 272000`）及对应的 `reasoningEffort` `variants`。
 - **代价与重评条件**：模型参数不再随 OpenCode 内置目录自动同步，后续上游新增/下线模型或调整上下文/档位时需手动更新 `templates/opencode.json`；若未来 VTI 重新引入多厂商模型且手动维护成本过高，再评估恢复或重构目录继承插件。
+
+## 迁移默认子代理、压缩模型与 DeepSeek 回退目标（2026-12-30）
+
+对应制品：[`templates/opencode.json`](../templates/opencode.json)、[`plugins/orchestrator/prompt.ts`](../plugins/orchestrator/prompt.ts)、[`plugins/deepseek-fallback/server.ts`](../plugins/deepseek-fallback/server.ts)、[`README.md`](../README.md) 及对应验证脚本。
+
+### 事实与来源
+
+- 用户反馈 `gpt-6-luna` 已不足以胜任执行、探索与压缩等任务，要求移除单独为此建立的 `vti-chat` 通道。
+- 2026-12-30 查询 OpenCode 内置模型目录确认，`opencode/deepseek-v4.1-flash-free` 当前对应 `DeepSeek V4.1 Flash 1214 Free`（非早期 `1017` 版）。
+
+### 决策、取舍与边界
+
+- **移除 `vti-chat` 并重配维护代理**：删除 [`templates/opencode.json`](../templates/opencode.json) 中的 `providers["vti-chat"]`；`title` 与 `summary` 设为 `vti/gpt-6-luna`（不加 `#max`，降低标题/只读摘要开销并避免留空回退至主会话高价模型）；`compaction` 切至 `openrouter/deepseek/deepseek-v4.1-flash-1214#max`（OpenRouter 通道本身走 Chat Completions，不再依赖 VTI Responses 绕行通道）。
+- **迁移默认子代理与指挥者推荐模型**：`explore` 与 `general` 默认设为 `openrouter/deepseek/deepseek-v4.1-flash-1214#max`；[`plugins/orchestrator/prompt.ts`](../plugins/orchestrator/prompt.ts) 将子代理推荐模型改为在 `openrouter/deepseek/deepseek-v4.1-flash-1214#max`（默认）与 `vti/kimi-k3.2-flash#max`（需要更强能力或处理复杂任务时）之间由指挥者自主选择，用户显式指定时以其指定为准。
+- **同步 `deepseek-fallback` 回退目标**：将 [`plugins/deepseek-fallback/server.ts`](../plugins/deepseek-fallback/server.ts) 的 `FALLBACK_MODEL` 从 `openrouter/deepseek/deepseek-v4.1-flash-1017` 更新为 `openrouter/deepseek/deepseek-v4.1-flash-1214`，与当前 `opencode/deepseek-v4.1-flash-free` 上游版本保持一致。
+- **适用边界与重评条件**：`openrouter/*` 默认模型及回退依赖宿主环境配置可用的 OpenRouter 凭据；若未来 OpenRouter 再次升级 `deepseek-v4.1-flash` 版本号或 `vti/kimi-k3.2-flash` / `deepseek-v4.1-flash-1214` 的可用性与性价比变化，再调整对应模型配置与回退目标。

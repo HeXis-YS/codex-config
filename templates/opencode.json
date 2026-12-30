@@ -9,19 +9,19 @@
   },
   "agents": {
     "title": {
-      "model": "vti-chat/gpt-6-luna#max"
+      "model": "vti/gpt-6-luna"
     },
     "compaction": {
-      "model": "vti-chat/gpt-6-luna#max"
+      "model": "openrouter/deepseek/deepseek-v4.1-flash-1214#max"
     },
     "summary": {
-      "model": "vti-chat/gpt-6-luna#max"
+      "model": "vti/gpt-6-luna"
     },
     "general": {
-      "model": "vti/gpt-6-luna#max"
+      "model": "openrouter/deepseek/deepseek-v4.1-flash-1214#max"
     },
     "explore": {
-      "model": "vti/gpt-6-luna#max"
+      "model": "openrouter/deepseek/deepseek-v4.1-flash-1214#max"
     }
   },
   "providers": {
@@ -214,24 +214,6 @@
             { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
             { "id": "max", "settings": { "reasoningEffort": "max" } }
           ]
-        }
-      }
-    },
-    "vti-chat": {
-      "name": "VTI (Chat)",
-      "canonical": "openai",
-      "package": "@opencode/ai/providers/openai/chat",
-      "settings": {
-        "baseURL": "https://vps.town/connector/ai/v1",
-        "apiKey": "sbx-cs-vti"
-      },
-      "env": [],
-      "models": {
-        "gpt-6-luna": {
-          "capabilities": {
-            "freeform": [],
-            "input": ["text", "image"]
-          }
         }
       }
     }
