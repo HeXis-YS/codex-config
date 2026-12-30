@@ -302,3 +302,22 @@
 
 - **已验证项**：`bun test scripts/verify-user-sanity.test.ts` 验证纯函数（窗口提取、harness/`<conversation-checkpoint>`/`<user-sanity>` 标签剥离、profile 热加载、Rubric v2 载荷、静态 `<user-profile>` 与纯遥测 XML、历史块重放、侧边栏格式化、零外部 npm 依赖扫描），以及隔离 `opencode serve` + 本地 stub 下的 OpenRouter Jev 调用、同回合工具循环与 `<background-result>` 去重、同步 compaction 及 `<conversation-checkpoint>` 续跑隔离、跨轮及工具循环中 `system` 与历史 `user` 消息的逐字节前缀一致、多轮轨迹累积、子代理隔离、HTTP 500 静默降级与 TUI `sidebar.content` RPC 事件接入；另在真实 OpenRouter `typesafe/jev-1.14` 上完成了 9 项基线用例与 Part B/C 对照实测，并由用户在真实终端确认 TUI 右侧栏显示正常。
 - **未验证项与重评条件**：**未**在真实上游 provider 上实测 Prompt Cache 命中率、延迟或 token 费用变化（当前自动化测试仅验证发往 provider 的 `system` 与历史 `user` 消息前缀逐字节一致），也**未**在真实长对话中统计主模型看到 `<user-sanity>` 后的行为变化。若后续真实使用中发现：（1）主模型无视纯数据块、确实需要轻量提示词引导；（2）OpenTUI 侧边栏排版在小屏下需要调整；或（3）需要支持 `OPENROUTER_API_KEY` 以外的凭据来源，再基于真实对话观察迭代。
+
+## 移除 `adopt-catalog` 插件并直接在 `opencode.json` 显式配置 VTI 模型（2026-12-30）
+
+对应制品：[`templates/opencode.json`](../templates/opencode.json)、[`install.sh`](../install.sh)、[`README.md`](../README.md) 与 [`scripts/verify-opencode-install.sh`](../scripts/verify-opencode-install.sh)。
+
+### 事实与来源
+
+- 2026-12-30 实测 `GET https://vps.town/connector/ai/v1/models`（HTTP 200）返回 10 个模型：对话模型 `claude-opus-4-6`、`gpt-6-luna`、`gpt-6.3-astra`、`grok-4.7`、`grok-4.5`、`grok-4.3`、`qwen-3.8`、`kimi-k3.2-flash`，以及图像/视频生成模型 `grok-imagine-image`、`grok-imagine-video`；原清单中的 `claude-fable-5-2`、`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`gemini-4-neon`、`gemini-4-hydrogen` 已下线。
+- OpenCode 内置目录中不存在独立的 `xai` 或 `moonshotai` provider；仅 `openrouter` 下包含 `x-ai/grok-*` 与 `moonshotai/kimi-k3.2-flash`，且 `templates/opencode.json` 未配置 `openrouter`。继续保留仅映射 `anthropic`、`google`、`openai` 的 `adopt-catalog.ts` 已无法覆盖过半 VTI 模型，且 `vti` 已不再包含需要 `/v1beta` 路径切换的 Gemini 模型。
+- 隔离 `opencode serve`（OpenCode `v2.7.0`）实测确认：`opencode.json` 的模型级条目支持显式声明 `package`、`name`、`family`、`capabilities`（含 `freeform: []`）、`limit` 及数组形式 `variants`（`[{ "id": "...", "settings": { ... } }]`；对象形式 `variants` 会导致整个 `providers` 配置校验失败被静默丢弃）。
+
+### 决策、取舍与边界
+
+- **移除 `plugins/adopt-catalog.ts` 与 `scripts/verify-adopt-catalog.test.ts`**：用户明确要求不再使用 `adopt-catalog` 插件，改为直接在 `templates/opencode.json` 中显式写出全部 VTI 模型配置；[`install.sh`](../install.sh) 在容器安装时清理旧的 `$target/plugins/adopt-catalog.ts`。
+- **更新 `providers.vti.models` 清单与显式参数**：移除 6 个已下线模型，排除 `qwen-3.8` 及 `grok-imagine-image` / `grok-imagine-video`，保留并显式配置 7 个模型：
+  - `claude-opus-4-6` 显式设为 `@opencode/ai/providers/anthropic`，保留原生 `thinking` 档位与 `1000000`/`272000`/`128000` 上限。
+  - `gpt-6-luna` 与 `gpt-6.3-astra` 显式设为 `@opencode/ai/providers/openai/responses`，显式设置 `freeform: []` 以避免 VTI `/v1/responses` 收到 `type="custom"` 工具；VTI 无 272K 以上阶梯计费，保留原生 `context: 1050000` 与 `output: 128000`，仅统一设置 `input: 272000`。
+  - `grok-4.7`、`grok-4.5`、`grok-4.3`、`kimi-k3.2-flash` 继承 `vti` 顶层的 `@opencode/ai/providers/openai-compatible`，显式补齐 `name`、`capabilities`、`limit`（`context`/`output` 取自 OpenRouter `/api/v1/models`：`500000`/`450000`、`500000`/`450000`、`1000000`/`900000`、`1048576`/`943718`，并统一显式设置 `input: 272000`）及对应的 `reasoningEffort` `variants`。
+- **代价与重评条件**：模型参数不再随 OpenCode 内置目录自动同步，后续上游新增/下线模型或调整上下文/档位时需手动更新 `templates/opencode.json`；若未来 VTI 重新引入多厂商模型且手动维护成本过高，再评估恢复或重构目录继承插件。

@@ -62,14 +62,159 @@
       },
       "env": [],
       "models": {
-        "claude-fable-5-2": {},
-        "claude-opus-5-5": {},
-        "claude-sonnet-5-5": {},
-        "claude-haiku-5-5": {},
-        "claude-opus-4-6": {},
-        "gemini-4-neon": {},
-        "gemini-4-hydrogen": {},
-        "gpt-6-luna": {}
+        "claude-opus-4-6": {
+          "name": "Claude Opus 4.6",
+          "family": "claude-opus",
+          "package": "@opencode/ai/providers/anthropic",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "pdf"],
+            "output": ["text"],
+            "temperature": true
+          },
+          "limit": {
+            "context": 1000000,
+            "input": 272000,
+            "output": 128000
+          },
+          "variants": [
+            { "id": "none", "settings": { "thinking": { "type": "disabled" } } },
+            { "id": "low", "settings": { "thinking": { "type": "adaptive", "display": "summarized" }, "effort": "low" } },
+            { "id": "medium", "settings": { "thinking": { "type": "adaptive", "display": "summarized" }, "effort": "medium" } },
+            { "id": "high", "settings": { "thinking": { "type": "adaptive", "display": "summarized" }, "effort": "high" } },
+            { "id": "max", "settings": { "thinking": { "type": "adaptive", "display": "summarized" }, "effort": "max" } }
+          ]
+        },
+        "gpt-6-luna": {
+          "name": "GPT-6 Luna",
+          "family": "gpt-luna",
+          "package": "@opencode/ai/providers/openai/responses",
+          "capabilities": {
+            "tools": true,
+            "freeform": [],
+            "input": ["text", "image", "pdf"],
+            "output": ["text"],
+            "temperature": true
+          },
+          "limit": {
+            "context": 1050000,
+            "input": 272000,
+            "output": 128000
+          },
+          "variants": [
+            { "id": "none", "settings": { "reasoningEffort": "none", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "low", "settings": { "reasoningEffort": "low", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "high", "settings": { "reasoningEffort": "high", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "max", "settings": { "reasoningEffort": "max", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } }
+          ]
+        },
+        "gpt-6.3-astra": {
+          "name": "GPT-6.3 Astra",
+          "family": "gpt-astra",
+          "package": "@opencode/ai/providers/openai/responses",
+          "capabilities": {
+            "tools": true,
+            "freeform": [],
+            "input": ["text", "image", "pdf", "audio"],
+            "output": ["text"],
+            "temperature": false
+          },
+          "limit": {
+            "context": 1050000,
+            "input": 272000,
+            "output": 128000
+          },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "high", "settings": { "reasoningEffort": "high", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "max", "settings": { "reasoningEffort": "max", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } },
+            { "id": "persistent", "settings": { "reasoningEffort": "disabled", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"] } }
+          ]
+        },
+        "grok-4.7": {
+          "name": "Grok 4.7",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "pdf"],
+            "output": ["text"],
+            "temperature": true
+          },
+          "limit": {
+            "context": 500000,
+            "input": 272000,
+            "output": 450000
+          },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
+          ]
+        },
+        "grok-4.5": {
+          "name": "Grok 4.5",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "pdf"],
+            "output": ["text"],
+            "temperature": true
+          },
+          "limit": {
+            "context": 500000,
+            "input": 272000,
+            "output": 450000
+          },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } }
+          ]
+        },
+        "grok-4.3": {
+          "name": "Grok 4.3",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "pdf"],
+            "output": ["text"],
+            "temperature": true
+          },
+          "limit": {
+            "context": 1000000,
+            "input": 272000,
+            "output": 900000
+          },
+          "variants": [
+            { "id": "none", "settings": { "reasoningEffort": "none" } },
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } }
+          ]
+        },
+        "kimi-k3.2-flash": {
+          "name": "Kimi K3.2 Flash",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "video"],
+            "output": ["text"],
+            "temperature": true
+          },
+          "limit": {
+            "context": 1048576,
+            "input": 272000,
+            "output": 943718
+          },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } }
+          ]
+        }
       }
     },
     "vti-chat": {

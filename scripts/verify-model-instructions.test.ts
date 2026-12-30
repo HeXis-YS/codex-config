@@ -347,7 +347,7 @@ recordedTest(
 
       // The tested plugin is the only installed local plugin; keep unrelated
       // hooks (including compaction-prompt) out of this end-to-end check.
-      for (const plugin of ["adopt-catalog.ts", "cap-context.ts"]) {
+      for (const plugin of ["cap-context.ts"]) {
         rmSync(join(target, "plugins", plugin), { force: true })
       }
       for (const plugin of ["orchestrator", "deepseek-fallback", "compaction-prompt"]) {

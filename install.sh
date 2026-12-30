@@ -60,7 +60,7 @@ if "$container"; then
     done
     [ -d "$script_dir/models-md" ] || die 'missing models-md'
     [ -f "$script_dir/models-md/config.yaml" ] || die 'missing models-md/config.yaml'
-    for plugin_file in plugins/adopt-catalog.ts plugins/cap-context.ts \
+    for plugin_file in plugins/cap-context.ts \
         plugins/credentials.ts plugins/models-md.ts \
         plugins/compaction-prompt/package.json plugins/compaction-prompt/server.ts \
         plugins/compaction-prompt/first.md plugins/compaction-prompt/update.md \
@@ -449,7 +449,7 @@ else
     printf 'Shared skills at %s are mounted read-only; left unchanged.\n' "$skills_target"
 fi
 mkdir -p "$target/plugins"
-install -m 0644 "$script_dir/plugins/adopt-catalog.ts" "$target/plugins/adopt-catalog.ts"
+rm -f -- "$target/plugins/adopt-catalog.ts"
 install -m 0644 "$script_dir/plugins/cap-context.ts" "$target/plugins/cap-context.ts"
 install -m 0644 "$script_dir/plugins/credentials.ts" "$target/plugins/credentials.ts"
 install -m 0644 "$script_dir/plugins/models-md.ts" "$target/plugins/models-md.ts"

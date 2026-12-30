@@ -121,7 +121,7 @@ cmp "$root/models-md/config.yaml" "$target/models-md/config.yaml"
 [ ! -e "$target/models-md/references" ]
 [ ! -e "$target/models-md/gpt.md" ]
 grep -q '^#### 新增测试的依据$' "$target/models-md/gpt-6.md"
-cmp "$root/plugins/adopt-catalog.ts" "$target/plugins/adopt-catalog.ts"
+[ ! -e "$target/plugins/adopt-catalog.ts" ]
 cmp "$root/plugins/cap-context.ts" "$target/plugins/cap-context.ts"
 cmp "$root/plugins/models-md.ts" "$target/plugins/models-md.ts"
 [ ! -e "$target/plugins/commander" ]
@@ -165,7 +165,7 @@ mkdir -p "$tmp/fresh-config" "$fresh_home"
 run_install "$fresh_home" "$tmp/fresh-config" legacy
 cmp "$root/templates/opencode.json" "$tmp/fresh-config/opencode/opencode.json"
 cmp "$root/AGENTS.global.md" "$tmp/fresh-config/opencode/AGENTS.md"
-cmp "$root/plugins/adopt-catalog.ts" "$tmp/fresh-config/opencode/plugins/adopt-catalog.ts"
+[ ! -e "$tmp/fresh-config/opencode/plugins/adopt-catalog.ts" ]
 cmp "$root/plugins/models-md.ts" "$tmp/fresh-config/opencode/plugins/models-md.ts"
 cmp "$root/models-md/config.yaml" "$tmp/fresh-config/opencode/models-md/config.yaml"
 diff -r "$root/plugins/orchestrator" "$tmp/fresh-config/opencode/plugins/orchestrator"
@@ -229,7 +229,7 @@ for container in first second; do
     grep -Fq 'mounted read-only; left unchanged.' "$tmp/$container-output.log"
     cmp "$root/templates/opencode.json" "$container_target/opencode.json"
     cmp "$root/AGENTS.global.md" "$container_target/AGENTS.md"
-    cmp "$root/plugins/adopt-catalog.ts" "$container_target/plugins/adopt-catalog.ts"
+    [ ! -e "$container_target/plugins/adopt-catalog.ts" ]
     cmp "$root/plugins/cap-context.ts" "$container_target/plugins/cap-context.ts"
     cmp "$root/plugins/models-md.ts" "$container_target/plugins/models-md.ts"
     diff -r "$root/plugins/orchestrator" "$container_target/plugins/orchestrator"
